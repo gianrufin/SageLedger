@@ -13,10 +13,13 @@ import com.example.data.model.PaymentSource
 import com.example.data.model.PeriodReportData
 import com.example.data.model.RecurringPreset
 import com.example.data.model.ReportPeriod
+import com.example.data.model.ReportTripFilter
 import com.example.data.model.SavingsProjection
 import com.example.data.model.SpendingCategory
 import com.example.data.model.SpendingTransaction
 import com.example.data.model.ThemeModePreference
+import com.example.data.model.Trip
+import com.example.data.model.TripSummary
 import com.example.data.model.UserFinanceSettings
 import com.example.data.preferences.AppPreferencesStore
 import com.example.data.remote.GitHubUpdateRepository
@@ -51,7 +54,25 @@ data class DashboardSnapshot(
     val recurringPresets: List<RecurringPreset>,
     val merchantRules: List<MerchantRule>,
     val savingsProjection: SavingsProjection,
-    val unreviewedCount: Int
+    val unreviewedCount: Int,
+    val trips: List<Trip> = emptyList(),
+    val tripSummaries: List<TripSummary> = emptyList(),
+    val activeTripSummary: TripSummary? = null
+)
+
+private data class CoreLedgerStreams(
+    val transactions: List<SpendingTransaction>,
+    val budgets: List<CategoryBudget>,
+    val presets: List<RecurringPreset>,
+    val rules: List<MerchantRule>,
+    val settings: UserFinanceSettings
+)
+
+private data class ReportFilterParams(
+    val period: ReportPeriod,
+    val customStartMillis: Long?,
+    val customEndMillis: Long?,
+    val tripFilter: ReportTripFilter
 )
 
 class LedgerViewModel(
@@ -70,6 +91,9 @@ class LedgerViewModel(
 
     private val _customEndMillis = MutableStateFlow<Long?>(null)
     val customEndMillis: StateFlow<Long?> = _customEndMillis.asStateFlow()
+
+    private val _reportTripFilter = MutableStateFlow<ReportTripFilter>(ReportTripFilter.ExcludeTrips)
+    val reportTripFilter: StateFlow<ReportTripFilter> = _reportTripFilter.asStateFlow()
 
     private val _githubUpdateNotice = MutableStateFlow<GitHubReleaseNotice?>(null)
     val githubUpdateNotice: StateFlow<GitHubReleaseNotice?> = _githubUpdateNotice.asStateFlow()
@@ -94,33 +118,66 @@ class LedgerViewModel(
     private val presetsFlow = repository.observeRecurringPresets(currentUserId)
     private val rulesFlow = repository.observeMerchantRules(currentUserId)
     private val settingsFlow = repository.observeSettings(currentUserId)
+    private val tripsFlow = repository.observeTrips(currentUserId)
 
-    val dashboardState: StateFlow<UiState<DashboardSnapshot>> = combine(
+    private val coreStreamsFlow = combine(
         transactionsFlow,
         budgetsFlow,
         presetsFlow,
         rulesFlow,
         settingsFlow
     ) { transactions, budgets, presets, rules, settings ->
+        CoreLedgerStreams(
+            transactions = transactions,
+            budgets = budgets,
+            presets = presets,
+            rules = rules,
+            settings = settings
+        )
+    }
+
+    val dashboardState: StateFlow<UiState<DashboardSnapshot>> = combine(
+        coreStreamsFlow,
+        tripsFlow
+    ) { core, trips ->
+        val transactions = core.transactions
+        val settings = core.settings
         val (monthStart, monthEnd) = LedgerAnalytics.currentMonthBounds()
-        val monthTx = transactions.filter { it.occurredAtMillis in monthStart..monthEnd }
-        val monthSpent = monthTx.sumOf { it.amountCents }
+        // Regular monthly metrics exclude trip-tagged expenses
+        val regularMonthTx = transactions.filter {
+            it.tripId.isNullOrBlank() && it.occurredAtMillis in monthStart..monthEnd
+        }
+        val monthSpent = regularMonthTx.sumOf { it.amountCents }
         val projection = LedgerAnalytics.computeSavingsProjection(
             transactions = transactions,
             monthlyIncomeCents = settings.monthlyIncomeCents,
             monthlyBudgetCents = settings.monthlyBudgetCents
         )
         val unreviewed = transactions.count { it.needsReview }
+        val activeId = settings.activeTripId.trim()
+        val summaries = trips.map { trip ->
+            LedgerAnalytics.computeTripSummary(
+                trip = trip,
+                allTransactions = transactions,
+                homeCurrencyCode = settings.currencyCode,
+                isActive = activeId.isNotEmpty() && trip.id == activeId
+            )
+        }
+        val activeSummary = summaries.firstOrNull { it.isActive }
+
         DashboardSnapshot(
             settings = settings,
             transactions = transactions,
-            monthTransactions = monthTx,
+            monthTransactions = regularMonthTx,
             monthSpentCents = monthSpent,
-            budgets = budgets,
-            recurringPresets = presets,
-            merchantRules = rules,
+            budgets = core.budgets,
+            recurringPresets = core.presets,
+            merchantRules = core.rules,
             savingsProjection = projection,
-            unreviewedCount = unreviewed
+            unreviewedCount = unreviewed,
+            trips = trips,
+            tripSummaries = summaries,
+            activeTripSummary = activeSummary
         )
     }
         .flowOn(Dispatchers.Default)
@@ -140,19 +197,42 @@ class LedgerViewModel(
             initialValue = UiState.Loading
         )
 
+    private val reportFilterParamsFlow = combine(
+        _selectedPeriod,
+        _customStartMillis,
+        _customEndMillis,
+        _reportTripFilter
+    ) { period, customStart, customEnd, tripFilter ->
+        ReportFilterParams(
+            period = period,
+            customStartMillis = customStart,
+            customEndMillis = customEnd,
+            tripFilter = tripFilter
+        )
+    }
+
     val reportState: StateFlow<UiState<PeriodReportData>> = combine(
         transactionsFlow,
         budgetsFlow,
-        _selectedPeriod,
-        _customStartMillis,
-        _customEndMillis
-    ) { transactions, budgets, period, customStart, customEnd ->
+        tripsFlow,
+        settingsFlow,
+        reportFilterParamsFlow
+    ) { transactions, budgets, trips, settings, params ->
+        val safeFilter = when (val f = params.tripFilter) {
+            is ReportTripFilter.SpecificTrip -> {
+                if (trips.any { it.id == f.tripId }) f else ReportTripFilter.ExcludeTrips
+            }
+            else -> f
+        }
         LedgerAnalytics.computePeriodReport(
             allTransactions = transactions,
             budgets = budgets,
-            period = period,
-            customStartMillis = customStart,
-            customEndMillis = customEnd
+            period = params.period,
+            customStartMillis = params.customStartMillis,
+            customEndMillis = params.customEndMillis,
+            trips = trips,
+            tripFilter = safeFilter,
+            homeCurrencyCode = settings.currencyCode
         )
     }
         .flowOn(Dispatchers.Default)
@@ -217,6 +297,10 @@ class LedgerViewModel(
         _customStartMillis.value = startMillis
         _customEndMillis.value = endMillis
         _selectedPeriod.value = ReportPeriod.CUSTOM
+    }
+
+    fun selectReportTripFilter(filter: ReportTripFilter) {
+        _reportTripFilter.value = filter
     }
 
     fun setThemeMode(mode: ThemeModePreference) {
@@ -317,7 +401,8 @@ class LedgerViewModel(
         note: String,
         rawSnippet: String?,
         occurredAtMillis: Long,
-        rememberMerchantRule: Boolean
+        rememberMerchantRule: Boolean,
+        tripId: String? = null
     ) {
         viewModelScope.launch {
             val res: Result<Unit> = if (existingId.isNullOrBlank()) {
@@ -330,7 +415,8 @@ class LedgerViewModel(
                     note = note,
                     rawSnippet = rawSnippet,
                     occurredAtMillis = occurredAtMillis,
-                    needsReview = false
+                    needsReview = false,
+                    tripId = tripId
                 ).map { txId ->
                     _lastAddedTransactionId.value = txId
                 }
@@ -344,7 +430,8 @@ class LedgerViewModel(
                     paymentSource = paymentSource,
                     note = note,
                     occurredAtMillis = occurredAtMillis,
-                    needsReview = false
+                    needsReview = false,
+                    tripId = tripId
                 )
             }
 
@@ -364,7 +451,7 @@ class LedgerViewModel(
         }
     }
 
-    fun quickAddPreset(preset: RecurringPreset) {
+    fun quickAddPreset(preset: RecurringPreset, tripId: String? = null) {
         viewModelScope.launch {
             val res = repository.addTransaction(
                 userId = currentUserId,
@@ -374,7 +461,8 @@ class LedgerViewModel(
                 paymentSource = preset.paymentSourceEnum,
                 note = "Quick-add: ${preset.label}",
                 occurredAtMillis = System.currentTimeMillis(),
-                needsReview = false
+                needsReview = false,
+                tripId = tripId
             )
             res.onSuccess { txId ->
                 _lastAddedTransactionId.value = txId
@@ -397,7 +485,8 @@ class LedgerViewModel(
                 paymentSource = transaction.paymentSourceEnum,
                 note = transaction.note,
                 occurredAtMillis = transaction.occurredAtMillis,
-                needsReview = false
+                needsReview = false,
+                tripId = transaction.tripId
             ).onSuccess {
                 _statusMessage.value = "Confirmed ${transaction.merchant}"
             }.onFailure { err ->
@@ -412,6 +501,114 @@ class LedgerViewModel(
                 .onSuccess { _statusMessage.value = "Transaction removed" }
                 .onFailure { err ->
                     _statusMessage.value = err.localizedMessage ?: "Failed to delete transaction."
+                }
+        }
+    }
+
+    fun saveTrip(
+        existingId: String?,
+        name: String,
+        startDateMillis: Long,
+        endDateMillis: Long,
+        budgetCents: Long,
+        currencyCode: String,
+        exchangeRateToHome: Double,
+        note: String,
+        setAsActive: Boolean
+    ) {
+        viewModelScope.launch {
+            if (existingId.isNullOrBlank()) {
+                repository.addTrip(
+                    userId = currentUserId,
+                    name = name,
+                    startDateMillis = startDateMillis,
+                    endDateMillis = endDateMillis,
+                    budgetCents = budgetCents,
+                    currencyCode = currencyCode,
+                    exchangeRateToHome = exchangeRateToHome,
+                    note = note
+                ).onSuccess { createdId ->
+                    if (setAsActive) {
+                        repository.setActiveTripId(currentUserId, createdId)
+                    }
+                    _statusMessage.value = if (setAsActive) {
+                        "Created & activated $name"
+                    } else {
+                        "Saved trip $name"
+                    }
+                }.onFailure { err ->
+                    _statusMessage.value = err.localizedMessage ?: "Failed to save trip."
+                }
+            } else {
+                repository.updateTrip(
+                    userId = currentUserId,
+                    tripId = existingId,
+                    name = name,
+                    startDateMillis = startDateMillis,
+                    endDateMillis = endDateMillis,
+                    budgetCents = budgetCents,
+                    currencyCode = currencyCode,
+                    exchangeRateToHome = exchangeRateToHome,
+                    note = note
+                ).onSuccess {
+                    if (setAsActive) {
+                        repository.setActiveTripId(currentUserId, existingId)
+                    }
+                    _statusMessage.value = "Updated $name"
+                }.onFailure { err ->
+                    _statusMessage.value = err.localizedMessage ?: "Failed to update trip."
+                }
+            }
+        }
+    }
+
+    fun deleteTrip(tripId: String) {
+        viewModelScope.launch {
+            repository.deleteTrip(currentUserId, tripId)
+                .onSuccess {
+                    val currentFilter = _reportTripFilter.value
+                    if (currentFilter is ReportTripFilter.SpecificTrip && currentFilter.tripId == tripId) {
+                        _reportTripFilter.value = ReportTripFilter.ExcludeTrips
+                    }
+                    _statusMessage.value = "Trip deleted (transactions kept in monthly)"
+                }
+                .onFailure { err ->
+                    _statusMessage.value = err.localizedMessage ?: "Failed to delete trip."
+                }
+        }
+    }
+
+    fun setActiveTrip(tripId: String?) {
+        viewModelScope.launch {
+            val activating = !tripId.isNullOrBlank()
+            repository.setActiveTripId(currentUserId, tripId)
+                .onSuccess {
+                    _statusMessage.value = if (activating) {
+                        "Active trip auto-tagging enabled"
+                    } else {
+                        "Auto-tagging paused for travel"
+                    }
+                }
+                .onFailure { err ->
+                    _statusMessage.value = err.localizedMessage ?: "Failed to update active trip."
+                }
+        }
+    }
+
+    fun bulkAssignTransactionsToTrip(transactionIds: List<String>, tripId: String?) {
+        viewModelScope.launch {
+            repository.bulkAssignTransactionsToTrip(currentUserId, transactionIds, tripId)
+                .onSuccess { count ->
+                    if (count > 0) {
+                        _statusMessage.value = if (tripId.isNullOrBlank()) {
+                            "Detached $count transaction${if (count == 1) "" else "s"} to regular monthly"
+                        } else {
+                            "Assigned $count transaction${if (count == 1) "" else "s"} to trip"
+                        }
+                    }
+                }
+                .onFailure { err ->
+                    _statusMessage.value = err.localizedMessage ?: "Failed to assign transactions."
                 }
         }
     }

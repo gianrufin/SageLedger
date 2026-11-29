@@ -5,8 +5,11 @@ import com.example.data.categorization.MerchantCategorizer
 import com.example.data.categorization.PurchaseNotificationParser
 import com.example.data.model.MerchantRule
 import com.example.data.model.PaymentSource
+import com.example.data.model.ReportPeriod
+import com.example.data.model.ReportTripFilter
 import com.example.data.model.SpendingCategory
 import com.example.data.model.SpendingTransaction
+import com.example.data.model.Trip
 import com.example.data.remote.GitHubUpdateRepository
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -174,5 +177,142 @@ class LedgerLogicUnitTest {
         assertEquals(200_000L, proj.projectedSavingsCents)
         assertEquals(200_000L / 21L, proj.dailyAllowanceCents)
         assertEquals(9, proj.noSpendDaysThisMonth)
+    }
+
+    @Test
+    fun savingsProjectionExcludesTripTransactions() {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.YEAR, 2026)
+            set(Calendar.MONTH, Calendar.NOVEMBER)
+            set(Calendar.DAY_OF_MONTH, 10)
+            set(Calendar.HOUR_OF_DAY, 12)
+        }
+        val now = cal.timeInMillis
+        val tx = listOf(
+            SpendingTransaction(
+                id = "m1",
+                merchant = "Grocery",
+                amountCents = 50_000L,
+                occurredAtMillis = now
+            ),
+            SpendingTransaction(
+                id = "tr1",
+                merchant = "Shinkansen",
+                amountCents = 250_000L,
+                tripId = "trip_tokyo",
+                occurredAtMillis = now
+            )
+        )
+        val proj = LedgerAnalytics.computeSavingsProjection(
+            transactions = tx,
+            monthlyIncomeCents = 400_000L,
+            monthlyBudgetCents = 200_000L,
+            nowMillis = now
+        )
+        assertEquals(50_000L, proj.spentToDateCents)
+    }
+
+    @Test
+    fun tripSummaryAndPeriodReportsHandleExclusionInclusionAndCurrencyConversion() {
+        val cal = Calendar.getInstance().apply {
+            set(Calendar.YEAR, 2026)
+            set(Calendar.MONTH, Calendar.NOVEMBER)
+            set(Calendar.DAY_OF_MONTH, 12)
+            set(Calendar.HOUR_OF_DAY, 10)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val day12 = cal.timeInMillis
+        cal.set(Calendar.DAY_OF_MONTH, 10)
+        val day10 = cal.timeInMillis
+
+        val tokyoTrip = Trip(
+            id = "trip_tokyo",
+            name = "Tokyo",
+            startDateMillis = day10,
+            endDateMillis = day12,
+            budgetCents = 1_000_000L,
+            currencyCode = "JPY",
+            exchangeRateToHome = 0.38
+        )
+        val transactions = listOf(
+            SpendingTransaction(
+                id = "reg1",
+                merchant = "Mercato",
+                amountCents = 40_000L,
+                category = SpendingCategory.FOOD.name,
+                paymentSource = PaymentSource.CASH.name,
+                occurredAtMillis = day10
+            ),
+            SpendingTransaction(
+                id = "trip1",
+                merchant = "Ichiran Ramen",
+                amountCents = 200_000L,
+                category = SpendingCategory.FOOD.name,
+                paymentSource = PaymentSource.GOOGLE_PAY.name,
+                tripId = "trip_tokyo",
+                occurredAtMillis = day12
+            )
+        )
+
+        val summary = LedgerAnalytics.computeTripSummary(
+            trip = tokyoTrip,
+            allTransactions = transactions,
+            homeCurrencyCode = "PHP",
+            isActive = true,
+            nowMillis = day12
+        )
+        assertEquals(1, summary.transactions.size)
+        assertEquals(200_000L, summary.totalSpentCents)
+        assertEquals(76_000L, summary.homeEquivalentSpentCents)
+        assertEquals(3, summary.daysElapsed)
+        assertEquals(200_000L / 3L, summary.dailyBurnCents)
+        assertEquals(1, summary.paymentSources.size)
+
+        val monthlyOnly = LedgerAnalytics.computePeriodReport(
+            allTransactions = transactions,
+            budgets = emptyList(),
+            period = ReportPeriod.MONTH,
+            customStartMillis = null,
+            customEndMillis = null,
+            nowMillis = day12,
+            trips = listOf(tokyoTrip),
+            tripFilter = ReportTripFilter.ExcludeTrips,
+            homeCurrencyCode = "PHP"
+        )
+        assertEquals(40_000L, monthlyOnly.totalSpentCents)
+        assertEquals("PHP", monthlyOnly.currencyCode)
+        assertFalse(monthlyOnly.includesConvertedTrips)
+
+        val combined = LedgerAnalytics.computePeriodReport(
+            allTransactions = transactions,
+            budgets = emptyList(),
+            period = ReportPeriod.MONTH,
+            customStartMillis = null,
+            customEndMillis = null,
+            nowMillis = day12,
+            trips = listOf(tokyoTrip),
+            tripFilter = ReportTripFilter.IncludeAllTrips,
+            homeCurrencyCode = "PHP"
+        )
+        assertEquals(40_000L + 76_000L, combined.totalSpentCents)
+        assertEquals("PHP", combined.currencyCode)
+        assertTrue(combined.includesConvertedTrips)
+
+        val specificTripReport = LedgerAnalytics.computePeriodReport(
+            allTransactions = transactions,
+            budgets = emptyList(),
+            period = ReportPeriod.MONTH,
+            customStartMillis = null,
+            customEndMillis = null,
+            nowMillis = day12,
+            trips = listOf(tokyoTrip),
+            tripFilter = ReportTripFilter.SpecificTrip("trip_tokyo"),
+            homeCurrencyCode = "PHP"
+        )
+        assertEquals(200_000L, specificTripReport.totalSpentCents)
+        assertEquals("JPY", specificTripReport.currencyCode)
+        assertFalse(specificTripReport.includesConvertedTrips)
     }
 }

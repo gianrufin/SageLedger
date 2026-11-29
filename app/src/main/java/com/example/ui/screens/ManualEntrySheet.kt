@@ -18,6 +18,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.FlightTakeoff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.DatePicker
@@ -53,6 +54,7 @@ import com.example.data.model.MerchantRule
 import com.example.data.model.PaymentSource
 import com.example.data.model.SpendingCategory
 import com.example.data.model.SpendingTransaction
+import com.example.data.model.Trip
 import com.example.ui.components.icon
 import kotlin.math.roundToLong
 
@@ -62,6 +64,8 @@ fun ManualEntrySheet(
     editingTransaction: SpendingTransaction?,
     currencyCode: String,
     merchantRules: List<MerchantRule>,
+    trips: List<Trip> = emptyList(),
+    defaultTripId: String? = null,
     onSuggestCategory: (merchant: String, snippet: String?, onResult: (SpendingCategory) -> Unit) -> Unit,
     onParseSnippet: (
         snippet: String,
@@ -77,7 +81,8 @@ fun ManualEntrySheet(
         note: String,
         rawSnippet: String?,
         occurredAtMillis: Long,
-        rememberMerchantRule: Boolean
+        rememberMerchantRule: Boolean,
+        tripId: String?
     ) -> Unit,
     onDelete: (String) -> Unit,
     onDismiss: () -> Unit
@@ -97,6 +102,15 @@ fun ManualEntrySheet(
     var selectedSource by remember(editingTransaction) {
         mutableStateOf(editingTransaction?.paymentSourceEnum ?: PaymentSource.CASH)
     }
+    var selectedTripId by remember(editingTransaction, defaultTripId) {
+        mutableStateOf(
+            if (editingTransaction != null) {
+                editingTransaction.tripId?.takeIf { it.isNotBlank() }
+            } else {
+                defaultTripId?.takeIf { it.isNotBlank() }
+            }
+        )
+    }
     var note by remember(editingTransaction) { mutableStateOf(editingTransaction?.note.orEmpty()) }
     var rawSnippet by remember(editingTransaction) { mutableStateOf(editingTransaction?.rawSnippet.orEmpty()) }
     var occurredAtMillis by remember(editingTransaction) {
@@ -107,6 +121,10 @@ fun ManualEntrySheet(
     var smsPasteInput by remember { mutableStateOf("") }
     var validationError by remember { mutableStateOf<String?>(null) }
     var showDatePicker by remember { mutableStateOf(false) }
+
+    val activeCurrencyCode = remember(selectedTripId, trips, currencyCode) {
+        selectedTripId?.let { id -> trips.firstOrNull { it.id == id }?.currencyCode } ?: currencyCode
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -205,9 +223,9 @@ fun ManualEntrySheet(
                         amountText = filtered
                     }
                 },
-                label = { Text("Amount (${CurrencyFormatter.symbolFor(currencyCode)})") },
+                label = { Text("Amount (${CurrencyFormatter.symbolFor(activeCurrencyCode)} $activeCurrencyCode)") },
                 placeholder = { Text("0.00") },
-                prefix = { Text("${CurrencyFormatter.symbolFor(currencyCode)} ") },
+                prefix = { Text("${CurrencyFormatter.symbolFor(activeCurrencyCode)} ") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                 singleLine = true,
                 modifier = Modifier
@@ -302,6 +320,44 @@ fun ManualEntrySheet(
                 }
             }
 
+            if (trips.isNotEmpty() || selectedTripId != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Trip / Travel",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = selectedTripId == null,
+                            onClick = { selectedTripId = null },
+                            label = { Text("Regular Monthly") },
+                            modifier = Modifier.testTag("manual_trip_regular_chip")
+                        )
+                        trips.forEach { trip ->
+                            FilterChip(
+                                selected = selectedTripId == trip.id,
+                                onClick = { selectedTripId = trip.id },
+                                label = { Text("${trip.name} (${trip.currencyCode})") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Rounded.FlightTakeoff,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                modifier = Modifier.testTag("manual_trip_chip_${trip.id}")
+                            )
+                        }
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -377,7 +433,8 @@ fun ManualEntrySheet(
                                 note.trim(),
                                 rawSnippet.trim().takeIf { it.isNotEmpty() },
                                 occurredAtMillis,
-                                rememberRule
+                                rememberRule,
+                                selectedTripId
                             )
                             onDismiss()
                         }

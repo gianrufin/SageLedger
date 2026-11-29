@@ -15,6 +15,7 @@ import com.google.firebase.firestore.DocumentId
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.IgnoreExtraProperties
 import com.google.firebase.firestore.ServerTimestamp
+import java.util.Locale
 
 enum class SpendingCategory(
     val displayName: String,
@@ -70,6 +71,12 @@ enum class ReportPeriod(val label: String) {
     CUSTOM("Period")
 }
 
+sealed interface ReportTripFilter {
+    data object ExcludeTrips : ReportTripFilter
+    data object IncludeAllTrips : ReportTripFilter
+    data class SpecificTrip(val tripId: String) : ReportTripFilter
+}
+
 @Keep
 @IgnoreExtraProperties
 data class SpendingTransaction(
@@ -81,6 +88,7 @@ data class SpendingTransaction(
     val paymentSource: String = PaymentSource.MANUAL.name,
     val note: String = "",
     val rawSnippet: String? = null,
+    val tripId: String? = null,
     val occurredAtMillis: Long = 0L,
     val needsReview: Boolean = false,
     @ServerTimestamp val createdAt: Timestamp? = null,
@@ -101,6 +109,7 @@ data class SpendingTransaction(
             "paymentSource" to PaymentSource.fromRaw(paymentSource).name,
             "note" to note.trim().take(300),
             "rawSnippet" to rawSnippet?.trim()?.take(500)?.takeIf { it.isNotEmpty() },
+            "tripId" to tripId?.trim()?.take(128)?.takeIf { it.isNotEmpty() },
             "occurredAtMillis" to occurredAtMillis,
             "needsReview" to needsReview,
             "createdAt" to FieldValue.serverTimestamp(),
@@ -109,6 +118,35 @@ data class SpendingTransaction(
         @Suppress("UNCHECKED_CAST")
         return base.filterValues { it != null } as Map<String, Any>
     }
+}
+
+@Keep
+@IgnoreExtraProperties
+data class Trip(
+    @DocumentId val id: String = "",
+    val userId: String = "",
+    val name: String = "",
+    val startDateMillis: Long = 0L,
+    val endDateMillis: Long = 0L,
+    val budgetCents: Long = 0L,
+    val currencyCode: String = "PHP",
+    val exchangeRateToHome: Double = 1.0,
+    val note: String = "",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toCreateMap(ownerUid: String): Map<String, Any> = mapOf(
+        "userId" to ownerUid,
+        "name" to name.trim().take(80),
+        "startDateMillis" to startDateMillis,
+        "endDateMillis" to endDateMillis,
+        "budgetCents" to budgetCents.coerceIn(0L, 10_000_000_000L),
+        "currencyCode" to currencyCode.uppercase(Locale.US),
+        "exchangeRateToHome" to exchangeRateToHome.coerceIn(0.0001, 100_000.0),
+        "note" to note.trim().take(200),
+        "createdAt" to FieldValue.serverTimestamp(),
+        "updatedAt" to FieldValue.serverTimestamp()
+    )
 }
 
 @Keep
@@ -168,6 +206,7 @@ data class UserFinanceSettings(
     val monthlyBudgetCents: Long = 240_000L,
     val currencyCode: String = "PHP",
     val githubRepo: String = "",
+    val activeTripId: String = "",
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 )
@@ -221,7 +260,22 @@ data class PeriodReportData(
     val trendBuckets: List<TrendBucket>,
     val categoryBreakdown: List<CategoryBreakdownItem>,
     val topMerchants: List<MerchantTotalItem>,
-    val paymentSources: List<PaymentSourceBreakdown>
+    val paymentSources: List<PaymentSourceBreakdown>,
+    val currencyCode: String = "PHP",
+    val includesConvertedTrips: Boolean = false
+)
+
+data class TripSummary(
+    val trip: Trip,
+    val transactions: List<SpendingTransaction>,
+    val totalSpentCents: Long,
+    val homeEquivalentSpentCents: Long,
+    val daysElapsed: Int,
+    val plannedDays: Int?,
+    val dailyBurnCents: Long,
+    val categoryBreakdown: List<CategoryBreakdownItem>,
+    val paymentSources: List<PaymentSourceBreakdown>,
+    val isActive: Boolean
 )
 
 data class GitHubReleaseNotice(

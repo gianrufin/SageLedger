@@ -10,6 +10,7 @@ import com.example.data.model.PaymentSource
 import com.example.data.model.RecurringPreset
 import com.example.data.model.SpendingCategory
 import com.example.data.model.SpendingTransaction
+import com.example.data.model.Trip
 import com.example.data.model.UserFinanceSettings
 import com.google.firebase.Firebase
 import com.google.firebase.auth.FirebaseAuth
@@ -28,6 +29,12 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import java.util.Locale
+
+data class CaptureContext(
+    val currencyCode: String = "PHP",
+    val activeTripId: String = "",
+    val activeTripCurrencyCode: String? = null
+)
 
 class LedgerRepository(
     private val db: FirebaseFirestore,
@@ -69,6 +76,23 @@ class LedgerRepository(
                     SpendingTransaction::class.java,
                     DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                 ).sortedByDescending { it.occurredAtMillis }
+            }
+            .catch { error ->
+                logStreamErrorIfActive(error, OperationType.LIST, path, userId)
+                throw error
+            }
+    }
+
+    fun observeTrips(userId: String): Flow<List<Trip>> {
+        val path = "users/$userId/trips"
+        return db.collection("users").document(userId).collection("trips")
+            .whereEqualTo("userId", userId)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(
+                    Trip::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedByDescending { it.startDateMillis }
             }
             .catch { error ->
                 logStreamErrorIfActive(error, OperationType.LIST, path, userId)
@@ -169,19 +193,42 @@ class LedgerRepository(
     }
 
     suspend fun getCurrencyOnce(userId: String): String {
+        return getCaptureContextOnce(userId).currencyCode
+    }
+
+    suspend fun getCaptureContextOnce(userId: String): CaptureContext {
         val path = "users/$userId/settings/preferences"
         return try {
-            requireActiveUid(userId)
-            val snap = db.collection("users").document(userId)
+            val uid = requireActiveUid(userId)
+            val snap = db.collection("users").document(uid)
                 .collection("settings").document("preferences")
                 .get()
                 .await()
-            snap.getString("currencyCode") ?: "PHP"
+            val homeCurrency = snap.getString("currencyCode") ?: "PHP"
+            val rawActiveTripId = snap.getString("activeTripId").orEmpty().trim()
+            if (rawActiveTripId.isBlank() || !VALID_DOC_ID_REGEX.matches(rawActiveTripId)) {
+                CaptureContext(currencyCode = homeCurrency)
+            } else {
+                val tripSnap = db.collection("users").document(uid)
+                    .collection("trips").document(rawActiveTripId)
+                    .get()
+                    .await()
+                if (tripSnap.exists()) {
+                    val tripCurrency = tripSnap.getString("currencyCode")?.takeIf { it.isNotBlank() }
+                    CaptureContext(
+                        currencyCode = homeCurrency,
+                        activeTripId = rawActiveTripId,
+                        activeTripCurrencyCode = tripCurrency ?: homeCurrency
+                    )
+                } else {
+                    CaptureContext(currencyCode = homeCurrency)
+                }
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.GET, path)
-            "PHP"
+            CaptureContext()
         }
     }
 
@@ -222,7 +269,8 @@ class LedgerRepository(
         note: String = "",
         rawSnippet: String? = null,
         occurredAtMillis: Long = System.currentTimeMillis(),
-        needsReview: Boolean = false
+        needsReview: Boolean = false,
+        tripId: String? = null
     ): Result<String> {
         var docPath = "users/$userId/transactions"
         return try {
@@ -231,6 +279,10 @@ class LedgerRepository(
             require(cleanMerchant.isNotEmpty()) { "Merchant name is required." }
             require(amountCents in 1L..1_000_000_000L) { "Amount must be greater than zero." }
             require(occurredAtMillis > 0L) { "Invalid transaction timestamp." }
+            val cleanTripId = tripId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanTripId != null) {
+                require(VALID_DOC_ID_REGEX.matches(cleanTripId)) { "Invalid trip identifier." }
+            }
 
             val docRef = db.collection("users").document(uid)
                 .collection("transactions").document()
@@ -244,6 +296,7 @@ class LedgerRepository(
                 paymentSource = paymentSource.name,
                 note = note.trim().take(300),
                 rawSnippet = rawSnippet?.trim()?.take(500)?.takeIf { it.isNotEmpty() },
+                tripId = cleanTripId,
                 occurredAtMillis = occurredAtMillis,
                 needsReview = needsReview
             )
@@ -266,7 +319,8 @@ class LedgerRepository(
         paymentSource: PaymentSource,
         note: String,
         occurredAtMillis: Long,
-        needsReview: Boolean = false
+        needsReview: Boolean = false,
+        tripId: String? = null
     ): Result<Unit> {
         val docPath = "users/$userId/transactions/$transactionId"
         return try {
@@ -276,6 +330,10 @@ class LedgerRepository(
             require(cleanMerchant.isNotEmpty()) { "Merchant name is required." }
             require(amountCents in 1L..1_000_000_000L) { "Amount must be greater than zero." }
             require(occurredAtMillis > 0L) { "Invalid transaction timestamp." }
+            val cleanTripId = tripId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanTripId != null) {
+                require(VALID_DOC_ID_REGEX.matches(cleanTripId)) { "Invalid trip identifier." }
+            }
 
             val updates = mapOf(
                 "merchant" to cleanMerchant,
@@ -283,6 +341,7 @@ class LedgerRepository(
                 "category" to category.name,
                 "paymentSource" to paymentSource.name,
                 "note" to note.trim().take(300),
+                "tripId" to (cleanTripId ?: FieldValue.delete()),
                 "occurredAtMillis" to occurredAtMillis,
                 "needsReview" to needsReview,
                 "updatedAt" to FieldValue.serverTimestamp()
@@ -314,6 +373,236 @@ class LedgerRepository(
             throw e
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun addTrip(
+        userId: String,
+        name: String,
+        startDateMillis: Long,
+        endDateMillis: Long,
+        budgetCents: Long,
+        currencyCode: String,
+        exchangeRateToHome: Double,
+        note: String = ""
+    ): Result<String> {
+        var docPath = "users/$userId/trips"
+        return try {
+            val uid = requireActiveUid(userId)
+            val cleanName = name.trim().take(80)
+            require(cleanName.isNotEmpty()) { "Trip name is required." }
+            require(startDateMillis > 0L) { "Valid trip start date is required." }
+            require(endDateMillis == 0L || endDateMillis >= startDateMillis) {
+                "End date cannot be earlier than start date."
+            }
+            val safeBudget = budgetCents.coerceIn(0L, 10_000_000_000L)
+            val safeCurrency = sanitizeCurrency(currencyCode)
+            val safeRate = exchangeRateToHome.coerceIn(0.0001, 100_000.0)
+
+            val docRef = db.collection("users").document(uid)
+                .collection("trips").document()
+            docPath = docRef.path
+
+            val model = Trip(
+                userId = uid,
+                name = cleanName,
+                startDateMillis = startDateMillis,
+                endDateMillis = endDateMillis,
+                budgetCents = safeBudget,
+                currencyCode = safeCurrency,
+                exchangeRateToHome = safeRate,
+                note = note.trim().take(200)
+            )
+            docRef.set(model.toCreateMap(uid)).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateTrip(
+        userId: String,
+        tripId: String,
+        name: String,
+        startDateMillis: Long,
+        endDateMillis: Long,
+        budgetCents: Long,
+        currencyCode: String,
+        exchangeRateToHome: Double,
+        note: String = ""
+    ): Result<Unit> {
+        val docPath = "users/$userId/trips/$tripId"
+        return try {
+            val uid = requireActiveUid(userId)
+            require(tripId.isNotBlank() && VALID_DOC_ID_REGEX.matches(tripId)) { "Invalid trip ID." }
+            val cleanName = name.trim().take(80)
+            require(cleanName.isNotEmpty()) { "Trip name is required." }
+            require(startDateMillis > 0L) { "Valid trip start date is required." }
+            require(endDateMillis == 0L || endDateMillis >= startDateMillis) {
+                "End date cannot be earlier than start date."
+            }
+            val safeBudget = budgetCents.coerceIn(0L, 10_000_000_000L)
+            val safeCurrency = sanitizeCurrency(currencyCode)
+            val safeRate = exchangeRateToHome.coerceIn(0.0001, 100_000.0)
+
+            db.collection("users").document(uid)
+                .collection("trips").document(tripId)
+                .update(
+                    mapOf(
+                        "name" to cleanName,
+                        "startDateMillis" to startDateMillis,
+                        "endDateMillis" to endDateMillis,
+                        "budgetCents" to safeBudget,
+                        "currencyCode" to safeCurrency,
+                        "exchangeRateToHome" to safeRate,
+                        "note" to note.trim().take(200),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteTrip(userId: String, tripId: String): Result<Unit> {
+        val docPath = "users/$userId/trips/$tripId"
+        return try {
+            val uid = requireActiveUid(userId)
+            require(tripId.isNotBlank() && VALID_DOC_ID_REGEX.matches(tripId)) { "Invalid trip ID." }
+
+            // Detach linked transactions cleanly so no orphaned tripId remains
+            val linkedSnap = db.collection("users").document(uid)
+                .collection("transactions")
+                .whereEqualTo("userId", uid)
+                .whereEqualTo("tripId", tripId)
+                .get()
+                .await()
+
+            for (chunk in linkedSnap.documents.chunked(BATCH_WRITE_LIMIT)) {
+                val batch = db.batch()
+                chunk.forEach { doc ->
+                    batch.update(
+                        doc.reference,
+                        mapOf(
+                            "tripId" to FieldValue.delete(),
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+
+            // Clear activeTripId if this trip was currently active
+            val prefsRef = db.collection("users").document(uid)
+                .collection("settings").document("preferences")
+            val prefsSnap = prefsRef.get().await()
+            if (prefsSnap.exists() && prefsSnap.getString("activeTripId") == tripId) {
+                prefsRef.update(
+                    mapOf(
+                        "activeTripId" to "",
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+
+            db.collection("users").document(uid)
+                .collection("trips").document(tripId)
+                .delete()
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setActiveTripId(userId: String, tripId: String?): Result<Unit> {
+        val docPath = "users/$userId/settings/preferences"
+        return try {
+            val uid = requireActiveUid(userId)
+            val cleanTripId = tripId?.trim().orEmpty()
+            if (cleanTripId.isNotEmpty()) {
+                require(VALID_DOC_ID_REGEX.matches(cleanTripId)) { "Invalid trip ID." }
+            }
+            val ref = db.collection("users").document(uid)
+                .collection("settings").document("preferences")
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "activeTripId" to cleanTripId,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                ref.set(
+                    mapOf(
+                        "userId" to uid,
+                        "monthlyIncomeCents" to 400_000L,
+                        "monthlyBudgetCents" to 240_000L,
+                        "currencyCode" to "PHP",
+                        "githubRepo" to "",
+                        "activeTripId" to cleanTripId,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun bulkAssignTransactionsToTrip(
+        userId: String,
+        transactionIds: List<String>,
+        tripId: String?
+    ): Result<Int> {
+        val docPath = "users/$userId/transactions"
+        return try {
+            val uid = requireActiveUid(userId)
+            val cleanTripId = tripId?.trim()?.takeIf { it.isNotEmpty() }
+            if (cleanTripId != null) {
+                require(VALID_DOC_ID_REGEX.matches(cleanTripId)) { "Invalid trip ID." }
+            }
+            val targetIds = transactionIds.distinct().filter { it.isNotBlank() && VALID_DOC_ID_REGEX.matches(it) }
+            if (targetIds.isEmpty()) return Result.success(0)
+
+            val value: Any = cleanTripId ?: FieldValue.delete()
+            val txCol = db.collection("users").document(uid).collection("transactions")
+            for (chunk in targetIds.chunked(BATCH_WRITE_LIMIT)) {
+                val batch = db.batch()
+                chunk.forEach { txId ->
+                    batch.update(
+                        txCol.document(txId),
+                        mapOf(
+                            "tripId" to value,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(targetIds.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
             Result.failure(e)
         }
     }
@@ -488,11 +777,7 @@ class LedgerRepository(
             val uid = requireActiveUid(userId)
             val safeIncome = monthlyIncomeCents.coerceIn(0L, 10_000_000_000L)
             val safeBudget = monthlyBudgetCents.coerceIn(0L, 10_000_000_000L)
-            val safeCurrency = if (currencyCode in listOf("PHP", "USD", "EUR", "GBP", "JPY", "SGD", "AUD", "CAD")) {
-                currencyCode
-            } else {
-                "PHP"
-            }
+            val safeCurrency = sanitizeCurrency(currencyCode)
             val safeRepo = githubRepo.trim().take(120)
 
             val ref = db.collection("users").document(uid)
@@ -779,11 +1064,21 @@ class LedgerRepository(
         }
     }
 
+    private fun sanitizeCurrency(currencyCode: String): String {
+        val upper = currencyCode.trim().uppercase(Locale.US)
+        return if (upper in listOf("PHP", "USD", "EUR", "GBP", "JPY", "SGD", "AUD", "CAD")) {
+            upper
+        } else {
+            "PHP"
+        }
+    }
+
     private fun UserFinanceSettings.isUntouchedDefaults(): Boolean =
         monthlyIncomeCents == 400_000L &&
             monthlyBudgetCents == 240_000L &&
             currencyCode == "PHP" &&
-            githubRepo.isBlank()
+            githubRepo.isBlank() &&
+            activeTripId.isBlank()
 
     private fun safeDocId(rawId: String, prefix: String): String {
         if (VALID_DOC_ID_REGEX.matches(rawId)) return rawId

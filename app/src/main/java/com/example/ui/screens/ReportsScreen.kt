@@ -28,6 +28,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DonutLarge
+import androidx.compose.material.icons.rounded.FlightTakeoff
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertChartOutlined
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DatePickerDialog
@@ -62,6 +64,8 @@ import androidx.compose.ui.unit.sp
 import com.example.core.CurrencyFormatter
 import com.example.data.model.CategoryBreakdownItem
 import com.example.data.model.ReportPeriod
+import com.example.data.model.ReportTripFilter
+import com.example.data.model.Trip
 import com.example.ui.components.CategoryDonutChart
 import com.example.ui.components.CrispCard
 import com.example.ui.components.SpendingTrendBarChart
@@ -90,6 +94,9 @@ fun ReportsScreen(
     selectedPeriod: ReportPeriod,
     currencyCode: String,
     monthlyBudgetCents: Long = 0L,
+    trips: List<Trip> = emptyList(),
+    reportTripFilter: ReportTripFilter = ReportTripFilter.ExcludeTrips,
+    onSelectTripFilter: (ReportTripFilter) -> Unit = {},
     onSelectPeriod: (ReportPeriod) -> Unit,
     onSelectCustomRange: (startMillis: Long, endMillis: Long) -> Unit,
     modifier: Modifier = Modifier
@@ -230,7 +237,7 @@ fun ReportsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .padding(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 ReportPeriod.entries.forEach { period ->
@@ -270,6 +277,61 @@ fun ReportsScreen(
                 }
             }
 
+            // Trip Scope filter strip (Monthly Only / Include Trips / Specific Trip)
+            if (trips.isNotEmpty()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val isExclude = reportTripFilter is ReportTripFilter.ExcludeTrips
+                    val isIncludeAll = reportTripFilter is ReportTripFilter.IncludeAllTrips
+
+                    FilterChip(
+                        selected = isExclude,
+                        onClick = {
+                            selectedCategoryIdx = null
+                            onSelectTripFilter(ReportTripFilter.ExcludeTrips)
+                        },
+                        label = { Text("Monthly Only") },
+                        modifier = Modifier.testTag("report_trip_exclude")
+                    )
+                    FilterChip(
+                        selected = isIncludeAll,
+                        onClick = {
+                            selectedCategoryIdx = null
+                            onSelectTripFilter(ReportTripFilter.IncludeAllTrips)
+                        },
+                        label = { Text("Include All Trips") },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.FlightTakeoff,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        modifier = Modifier.testTag("report_trip_include_all")
+                    )
+                    trips.forEach { trip ->
+                        val isThisTrip = (reportTripFilter as? ReportTripFilter.SpecificTrip)?.tripId == trip.id
+                        FilterChip(
+                            selected = isThisTrip,
+                            onClick = {
+                                selectedCategoryIdx = null
+                                onSelectTripFilter(ReportTripFilter.SpecificTrip(trip.id))
+                            },
+                            label = { Text("${trip.name} (${trip.currencyCode})") },
+                            modifier = Modifier.testTag("report_trip_${trip.id}")
+                        )
+                    }
+                }
+            } else {
+                Spacer(modifier = Modifier.height(6.dp))
+            }
+
             when (state) {
                 is UiState.Loading -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -292,6 +354,9 @@ fun ReportsScreen(
                 }
                 is UiState.Success -> {
                     val report = state.data
+                    val displayCurrency = report.currencyCode.ifBlank { currencyCode }
+                    val isMonthlyBaselineScope = selectedPeriod == ReportPeriod.MONTH &&
+                        reportTripFilter is ReportTripFilter.ExcludeTrips
                     val nonZeroCategories = remember(report.categoryBreakdown) {
                         report.categoryBreakdown.filter { it.spentCents > 0L }
                     }
@@ -306,6 +371,35 @@ fun ReportsScreen(
                         ),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
+                        if (report.includesConvertedTrips) {
+                            item(key = "converted_trips_notice") {
+                                CrispCard(
+                                    shape = RoundedCornerShape(14.dp),
+                                    containerColor = extraColors.cobaltContainer,
+                                    borderColor = extraColors.cobaltAccent.copy(alpha = 0.28f),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Info,
+                                            contentDescription = null,
+                                            tint = extraColors.cobaltAccent,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = "Includes travel expenses converted to $displayCurrency using each trip's exchange rate.",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = extraColors.onCobaltContainer
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         if (activeTab == ReportSectionTab.EXPENSES) {
                             item(key = "expenses_chart_card") {
                                 CrispCard(
@@ -329,7 +423,7 @@ fun ReportsScreen(
                                                     color = MaterialTheme.colorScheme.onSurface
                                                 )
                                                 Text(
-                                                    text = "${report.transactionCount} purchases • Avg ${CurrencyFormatter.formatCompactCents(report.averagePerTransactionCents, currencyCode)}",
+                                                    text = "${report.transactionCount} purchases • Avg ${CurrencyFormatter.formatCompactCents(report.averagePerTransactionCents, displayCurrency)}",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
@@ -406,8 +500,8 @@ fun ReportsScreen(
                                                         CategoryDonutChart(
                                                             items = nonZeroCategories,
                                                             totalSpentCents = report.totalSpentCents,
-                                                            currencyCode = currencyCode,
-                                                            budgetCapCents = if (selectedPeriod == ReportPeriod.MONTH && monthlyBudgetCents > 0L) {
+                                                            currencyCode = displayCurrency,
+                                                            budgetCapCents = if (isMonthlyBaselineScope && monthlyBudgetCents > 0L) {
                                                                 monthlyBudgetCents
                                                             } else {
                                                                 null
@@ -419,7 +513,7 @@ fun ReportsScreen(
                                                     ReportChartStyle.BAR -> {
                                                         SpendingTrendBarChart(
                                                             buckets = report.trendBuckets,
-                                                            currencyCode = currencyCode
+                                                            currencyCode = displayCurrency
                                                         )
                                                     }
                                                 }
@@ -444,7 +538,7 @@ fun ReportsScreen(
                                     )
                                     SplitCurrencyText(
                                         amountCents = report.totalSpentCents,
-                                        currencyCode = currencyCode,
+                                        currencyCode = displayCurrency,
                                         style = TabularAmountStyle.copy(fontSize = 15.sp),
                                         color = MaterialTheme.colorScheme.onBackground
                                     )
@@ -475,8 +569,8 @@ fun ReportsScreen(
                                             val isHighlighted = selectedCategoryIdx != null && nonZeroIdx == selectedCategoryIdx
                                             CategoryBreakdownRow(
                                                 item = item,
-                                                currencyCode = currencyCode,
-                                                showBudgetRatio = selectedPeriod == ReportPeriod.MONTH,
+                                                currencyCode = displayCurrency,
+                                                showBudgetRatio = isMonthlyBaselineScope,
                                                 highlighted = isHighlighted,
                                                 showDivider = idx < report.categoryBreakdown.lastIndex,
                                                 onClick = {
@@ -511,7 +605,7 @@ fun ReportsScreen(
                                         } else {
                                             SpendingTrendBarChart(
                                                 buckets = report.trendBuckets,
-                                                currencyCode = currencyCode
+                                                currencyCode = displayCurrency
                                             )
                                         }
                                     }
@@ -575,7 +669,7 @@ fun ReportsScreen(
                                                     }
                                                     SplitCurrencyText(
                                                         amountCents = srcItem.totalCents,
-                                                        currencyCode = currencyCode,
+                                                        currencyCode = displayCurrency,
                                                         style = TabularAmountStyle.copy(fontSize = 16.sp),
                                                         color = MaterialTheme.colorScheme.onSurface
                                                     )
@@ -643,7 +737,7 @@ fun ReportsScreen(
                                                     }
                                                     SplitCurrencyText(
                                                         amountCents = m.totalCents,
-                                                        currencyCode = currencyCode,
+                                                        currencyCode = displayCurrency,
                                                         style = TabularAmountStyle.copy(fontSize = 15.sp),
                                                         color = extraColors.expenseCoral
                                                     )

@@ -53,18 +53,33 @@ service cloud.firestore {
              data.paymentSource is string && isValidPaymentSource(data.paymentSource) &&
              data.note is string && data.note.size() <= 300 &&
              (!('rawSnippet' in data) || (data.rawSnippet is string && data.rawSnippet.size() <= 500)) &&
+             (!('tripId' in data) || (data.tripId is string && isValidId(data.tripId))) &&
              data.occurredAtMillis is int && data.occurredAtMillis > 0 &&
              data.needsReview is bool &&
-             data.createdAt is timestamp &&
-             data.updatedAt is timestamp && data.updatedAt == request.time;
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidTrip(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+             data.startDateMillis is int && data.startDateMillis > 0 &&
+             data.endDateMillis is int && (data.endDateMillis == 0 || data.endDateMillis >= data.startDateMillis) &&
+             data.budgetCents is int && data.budgetCents >= 0 && data.budgetCents <= 10000000000 &&
+             data.currencyCode is string && isValidCurrency(data.currencyCode) &&
+             (data.exchangeRateToHome is float || data.exchangeRateToHome is int) &&
+             data.exchangeRateToHome > 0 && data.exchangeRateToHome <= 100000 &&
+             data.note is string && data.note.size() <= 200 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidCategoryBudget(data, userId, categoryId) {
       return data.userId is string && data.userId == userId &&
              data.category is string && isValidCategory(data.category) && data.category == categoryId &&
              data.monthlyLimitCents is int && data.monthlyLimitCents >= 0 && data.monthlyLimitCents <= 1000000000 &&
-             data.createdAt is timestamp &&
-             data.updatedAt is timestamp && data.updatedAt == request.time;
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidRecurringPreset(data, userId) {
@@ -74,16 +89,16 @@ service cloud.firestore {
              data.amountCents is int && data.amountCents > 0 && data.amountCents <= 1000000000 &&
              data.category is string && isValidCategory(data.category) &&
              data.paymentSource is string && isValidPaymentSource(data.paymentSource) &&
-             data.createdAt is timestamp &&
-             data.updatedAt is timestamp && data.updatedAt == request.time;
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidMerchantRule(data, userId) {
       return data.userId is string && data.userId == userId &&
              data.merchantKeyword is string && data.merchantKeyword.size() >= 1 && data.merchantKeyword.size() <= 100 &&
              data.category is string && isValidCategory(data.category) &&
-             data.createdAt is timestamp &&
-             data.updatedAt is timestamp && data.updatedAt == request.time;
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidUserSettings(data, userId) {
@@ -92,36 +107,52 @@ service cloud.firestore {
              data.monthlyBudgetCents is int && data.monthlyBudgetCents >= 0 && data.monthlyBudgetCents <= 10000000000 &&
              data.currencyCode is string && isValidCurrency(data.currencyCode) &&
              data.githubRepo is string && data.githubRepo.size() <= 120 &&
-             data.createdAt is timestamp &&
-             data.updatedAt is timestamp && data.updatedAt == request.time;
+             (!('activeTripId' in data) || (data.activeTripId is string && (data.activeTripId == '' || isValidId(data.activeTripId)))) &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     match /users/{userId}/transactions/{transactionId} {
       allow get: if isOwner(userId) && isValidId(transactionId);
-      allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+      allow list: if isOwner(userId);
       allow create: if isVerifiedOwner(userId) &&
                        isValidId(transactionId) &&
                        incoming().keys().hasAll(['userId', 'merchant', 'amountCents', 'category', 'paymentSource', 'note', 'occurredAtMillis', 'needsReview', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'merchant', 'amountCents', 'category', 'paymentSource', 'note', 'rawSnippet', 'occurredAtMillis', 'needsReview', 'createdAt', 'updatedAt']) &&
-                       incoming().createdAt == request.time &&
+                       incoming().keys().hasOnly(['userId', 'merchant', 'amountCents', 'category', 'paymentSource', 'note', 'rawSnippet', 'tripId', 'occurredAtMillis', 'needsReview', 'createdAt', 'updatedAt']) &&
                        isValidTransaction(incoming(), userId);
       allow update: if isVerifiedOwner(userId) &&
                        isValidId(transactionId) &&
                        isValidTransaction(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['merchant', 'amountCents', 'category', 'paymentSource', 'note', 'rawSnippet', 'occurredAtMillis', 'needsReview', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['merchant', 'amountCents', 'category', 'paymentSource', 'note', 'rawSnippet', 'tripId', 'occurredAtMillis', 'needsReview', 'updatedAt']);
       allow delete: if isVerifiedOwner(userId) && isValidId(transactionId);
+    }
+
+    match /users/{userId}/trips/{tripId} {
+      allow get: if isOwner(userId) && isValidId(tripId);
+      allow list: if isOwner(userId);
+      allow create: if isVerifiedOwner(userId) &&
+                       isValidId(tripId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'startDateMillis', 'endDateMillis', 'budgetCents', 'currencyCode', 'exchangeRateToHome', 'note', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'startDateMillis', 'endDateMillis', 'budgetCents', 'currencyCode', 'exchangeRateToHome', 'note', 'createdAt', 'updatedAt']) &&
+                       isValidTrip(incoming(), userId);
+      allow update: if isVerifiedOwner(userId) &&
+                       isValidId(tripId) &&
+                       isValidTrip(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'startDateMillis', 'endDateMillis', 'budgetCents', 'currencyCode', 'exchangeRateToHome', 'note', 'updatedAt']);
+      allow delete: if isVerifiedOwner(userId) && isValidId(tripId);
     }
 
     match /users/{userId}/budgets/{categoryId} {
       allow get: if isOwner(userId) && isValidId(categoryId);
-      allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+      allow list: if isOwner(userId);
       allow create: if isVerifiedOwner(userId) &&
                        isValidId(categoryId) &&
                        incoming().keys().hasAll(['userId', 'category', 'monthlyLimitCents', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['userId', 'category', 'monthlyLimitCents', 'createdAt', 'updatedAt']) &&
-                       incoming().createdAt == request.time &&
                        isValidCategoryBudget(incoming(), userId, categoryId);
       allow update: if isVerifiedOwner(userId) &&
                        isValidId(categoryId) &&
@@ -135,12 +166,11 @@ service cloud.firestore {
 
     match /users/{userId}/recurringPresets/{presetId} {
       allow get: if isOwner(userId) && isValidId(presetId);
-      allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+      allow list: if isOwner(userId);
       allow create: if isVerifiedOwner(userId) &&
                        isValidId(presetId) &&
                        incoming().keys().hasAll(['userId', 'label', 'merchant', 'amountCents', 'category', 'paymentSource', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['userId', 'label', 'merchant', 'amountCents', 'category', 'paymentSource', 'createdAt', 'updatedAt']) &&
-                       incoming().createdAt == request.time &&
                        isValidRecurringPreset(incoming(), userId);
       allow update: if isVerifiedOwner(userId) &&
                        isValidId(presetId) &&
@@ -153,12 +183,11 @@ service cloud.firestore {
 
     match /users/{userId}/merchantRules/{ruleId} {
       allow get: if isOwner(userId) && isValidId(ruleId);
-      allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+      allow list: if isOwner(userId);
       allow create: if isVerifiedOwner(userId) &&
                        isValidId(ruleId) &&
                        incoming().keys().hasAll(['userId', 'merchantKeyword', 'category', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['userId', 'merchantKeyword', 'category', 'createdAt', 'updatedAt']) &&
-                       incoming().createdAt == request.time &&
                        isValidMerchantRule(incoming(), userId);
       allow update: if isVerifiedOwner(userId) &&
                        isValidId(ruleId) &&
@@ -171,19 +200,18 @@ service cloud.firestore {
 
     match /users/{userId}/settings/{settingId} {
       allow get: if isOwner(userId) && settingId == 'preferences';
-      allow list: if isOwner(userId) && existing().userId == request.auth.uid;
+      allow list: if isOwner(userId);
       allow create: if isVerifiedOwner(userId) &&
                        settingId == 'preferences' &&
                        incoming().keys().hasAll(['userId', 'monthlyIncomeCents', 'monthlyBudgetCents', 'currencyCode', 'githubRepo', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['userId', 'monthlyIncomeCents', 'monthlyBudgetCents', 'currencyCode', 'githubRepo', 'createdAt', 'updatedAt']) &&
-                       incoming().createdAt == request.time &&
+                       incoming().keys().hasOnly(['userId', 'monthlyIncomeCents', 'monthlyBudgetCents', 'currencyCode', 'githubRepo', 'activeTripId', 'createdAt', 'updatedAt']) &&
                        isValidUserSettings(incoming(), userId);
       allow update: if isVerifiedOwner(userId) &&
                        settingId == 'preferences' &&
                        isValidUserSettings(incoming(), userId) &&
                        incoming().userId == existing().userId &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['monthlyIncomeCents', 'monthlyBudgetCents', 'currencyCode', 'githubRepo', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly(['monthlyIncomeCents', 'monthlyBudgetCents', 'currencyCode', 'githubRepo', 'activeTripId', 'updatedAt']);
       allow delete: if isVerifiedOwner(userId) && settingId == 'preferences';
     }
   }

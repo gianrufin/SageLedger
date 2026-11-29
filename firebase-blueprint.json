@@ -20,10 +20,29 @@
         "rawSnippet": { "type": "string", "minLength": 0, "maxLength": 500, "description": "Optional captured notification text snippet (0-500 chars)." },
         "occurredAtMillis": { "type": "integer", "description": "Epoch milliseconds when the purchase occurred." },
         "needsReview": { "type": "boolean", "description": "True if auto-captured and awaiting user confirmation." },
-        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (serverTimestamp())." },
-        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (serverTimestamp())." }
+        "tripId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Optional Trip ID when linked to a travel workspace." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
       },
       "required": ["userId", "merchant", "amountCents", "category", "paymentSource", "note", "occurredAtMillis", "needsReview", "createdAt", "updatedAt"]
+    },
+    "Trip": {
+      "title": "Trip",
+      "description": "Dedicated travel workspace for tracking trip spending separately from regular monthly budgets.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$", "description": "Owner Firebase Auth UID." },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80, "description": "Trip display name (e.g., Tokyo Autumn)." },
+        "startDateMillis": { "type": "integer", "description": "Trip start epoch milliseconds." },
+        "endDateMillis": { "type": "integer", "description": "Trip end epoch milliseconds (0 if open-ended)." },
+        "budgetCents": { "type": "integer", "description": "Optional trip cap in minor units (0 = open tracking)." },
+        "currencyCode": { "type": "string", "enum": ["USD", "PHP", "EUR", "GBP", "JPY", "SGD", "AUD", "CAD"] },
+        "exchangeRateToHome": { "type": "number", "description": "Multiplier from trip currency to user's home currency (default 1.0)." },
+        "note": { "type": "string", "minLength": 0, "maxLength": 200, "description": "Optional trip memo (0-200 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "name", "startDateMillis", "endDateMillis", "budgetCents", "currencyCode", "exchangeRateToHome", "note", "createdAt", "updatedAt"]
     },
     "CategoryBudget": {
       "title": "CategoryBudget",
@@ -81,7 +100,7 @@
     },
     "UserFinanceSettings": {
       "title": "UserFinanceSettings",
-      "description": "User income target, overall monthly budget, currency, and GitHub update repository.",
+      "description": "User income target, overall monthly budget, currency, active trip auto-tag ID, and GitHub update repository.",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -89,6 +108,7 @@
         "monthlyBudgetCents": { "type": "integer" },
         "currencyCode": { "type": "string", "enum": ["USD", "PHP", "EUR", "GBP", "JPY", "SGD", "AUD", "CAD"] },
         "githubRepo": { "type": "string", "minLength": 0, "maxLength": 120 },
+        "activeTripId": { "type": "string", "minLength": 0, "maxLength": 128, "description": "Optional active Trip ID for auto-tagging new purchases." },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -99,6 +119,10 @@
     "/users/{userId}/transactions/{transactionId}": {
       "schema": { "$ref": "#/entities/Transaction" },
       "description": "User-isolated spending transaction records."
+    },
+    "/users/{userId}/trips/{tripId}": {
+      "schema": { "$ref": "#/entities/Trip" },
+      "description": "User-isolated travel workspaces and trip budgets."
     },
     "/users/{userId}/budgets/{categoryId}": {
       "schema": { "$ref": "#/entities/CategoryBudget" },

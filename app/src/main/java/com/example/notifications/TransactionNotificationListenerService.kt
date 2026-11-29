@@ -68,7 +68,13 @@ class TransactionNotificationListenerService : NotificationListenerService() {
         serviceScope.launch {
             try {
                 val userRules = repository.getMerchantRulesOnce(uid)
-                val currency = repository.getCurrencyOnce(uid)
+                val captureCtx = repository.getCaptureContextOnce(uid)
+                val activeTripId = captureCtx.activeTripId.takeIf { it.isNotBlank() }
+                val displayCurrency = if (activeTripId != null) {
+                    captureCtx.activeTripCurrencyCode ?: captureCtx.currencyCode
+                } else {
+                    captureCtx.currencyCode
+                }
                 val catResult = categorizer.categorizeWithFallback(
                     merchant = parsed.merchant,
                     rawSnippet = parsed.rawSnippet,
@@ -83,7 +89,8 @@ class TransactionNotificationListenerService : NotificationListenerService() {
                     note = "",
                     rawSnippet = parsed.rawSnippet,
                     occurredAtMillis = sbn.postTime.takeIf { it > 0L } ?: now,
-                    needsReview = true
+                    needsReview = true,
+                    tripId = activeTripId
                 )
                 saveResult.onSuccess { txId ->
                     SpendingAlertNotifier.showPurchaseCapturedAlert(
@@ -92,7 +99,7 @@ class TransactionNotificationListenerService : NotificationListenerService() {
                         merchant = parsed.merchant,
                         amountCents = parsed.amountCents,
                         category = catResult.category,
-                        currencyCode = currency
+                        currencyCode = displayCurrency
                     )
                 }
             } catch (e: CancellationException) {

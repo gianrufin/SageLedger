@@ -7,10 +7,13 @@ import com.example.data.model.PaymentSource
 import com.example.data.model.PaymentSourceBreakdown
 import com.example.data.model.PeriodReportData
 import com.example.data.model.ReportPeriod
+import com.example.data.model.ReportTripFilter
 import com.example.data.model.SavingsProjection
 import com.example.data.model.SpendingCategory
 import com.example.data.model.SpendingTransaction
 import com.example.data.model.TrendBucket
+import com.example.data.model.Trip
+import com.example.data.model.TripSummary
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -39,7 +42,7 @@ object CurrencyFormatter {
     fun formatCents(amountCents: Long, currencyCode: String = "PHP", showPlusSign: Boolean = false): String {
         val code = currencyCode.uppercase(Locale.US)
         val isZeroDecimal = code == "JPY"
-        val major = if (isZeroDecimal) amountCents.toDouble() / 100.0 else amountCents.toDouble() / 100.0
+        val major = amountCents.toDouble() / 100.0
         val formatter = NumberFormat.getCurrencyInstance(Locale.US).apply {
             runCatching { currency = Currency.getInstance(code) }
             maximumFractionDigits = if (isZeroDecimal) 0 else 2
@@ -67,6 +70,7 @@ object CurrencyFormatter {
 }
 
 object LedgerAnalytics {
+    private const val ONE_DAY_MILLIS = 86_400_000L
 
     fun formatDateTime(millis: Long): String {
         val fmt = SimpleDateFormat("MMM d, h:mm a", Locale.getDefault())
@@ -76,6 +80,16 @@ object LedgerAnalytics {
     fun formatShortDate(millis: Long): String {
         val fmt = SimpleDateFormat("MMM d", Locale.getDefault())
         return fmt.format(Date(millis))
+    }
+
+    fun formatTripDateRange(startMillis: Long, endMillis: Long): String {
+        if (startMillis <= 0L) return "No dates"
+        val startStr = formatShortDate(startMillis)
+        return if (endMillis <= 0L || endMillis == startMillis) {
+            "$startStr – Open"
+        } else {
+            "$startStr – ${formatShortDate(endMillis)}"
+        }
     }
 
     fun currentMonthBounds(nowMillis: Long = System.currentTimeMillis()): Pair<Long, Long> {
@@ -141,7 +155,7 @@ object LedgerAnalytics {
         }
     }
 
-    private fun normalizeDayStart(millis: Long): Long = Calendar.getInstance().apply {
+    fun normalizeDayStart(millis: Long): Long = Calendar.getInstance().apply {
         timeInMillis = millis
         set(Calendar.HOUR_OF_DAY, 0)
         set(Calendar.MINUTE, 0)
@@ -149,13 +163,16 @@ object LedgerAnalytics {
         set(Calendar.MILLISECOND, 0)
     }.timeInMillis
 
-    private fun normalizeDayEnd(millis: Long): Long = Calendar.getInstance().apply {
+    fun normalizeDayEnd(millis: Long): Long = Calendar.getInstance().apply {
         timeInMillis = millis
         set(Calendar.HOUR_OF_DAY, 23)
         set(Calendar.MINUTE, 59)
         set(Calendar.SECOND, 59)
         set(Calendar.MILLISECOND, 999)
     }.timeInMillis
+
+    fun regularMonthlyTransactions(transactions: List<SpendingTransaction>): List<SpendingTransaction> =
+        transactions.filter { it.tripId.isNullOrBlank() }
 
     fun computeSavingsProjection(
         transactions: List<SpendingTransaction>,
@@ -168,7 +185,10 @@ object LedgerAnalytics {
         val currentDay = cal.get(Calendar.DAY_OF_MONTH).coerceIn(1, daysInMonth)
         val (monthStart, monthEnd) = currentMonthBounds(nowMillis)
 
-        val monthTx = transactions.filter { it.occurredAtMillis in monthStart..monthEnd }
+        // Exclude trip-linked expenses from everyday monthly budget & pace projection
+        val monthTx = transactions.filter {
+            it.tripId.isNullOrBlank() && it.occurredAtMillis in monthStart..monthEnd
+        }
         val dailySpend = LongArray(daysInMonth) { 0L }
         val txCal = Calendar.getInstance()
         for (tx in monthTx) {
@@ -222,27 +242,139 @@ object LedgerAnalytics {
         )
     }
 
+    fun computeTripSummary(
+        trip: Trip,
+        allTransactions: List<SpendingTransaction>,
+        homeCurrencyCode: String,
+        isActive: Boolean,
+        nowMillis: Long = System.currentTimeMillis()
+    ): TripSummary {
+        val tripTx = allTransactions
+            .filter { it.tripId == trip.id }
+            .sortedByDescending { it.occurredAtMillis }
+
+        val totalSpent = tripTx.sumOf { it.amountCents }
+        val sameCurrency = trip.currencyCode.equals(homeCurrencyCode, ignoreCase = true)
+        val homeEquivalent = if (sameCurrency) {
+            totalSpent
+        } else {
+            (totalSpent.toDouble() * trip.exchangeRateToHome.coerceAtLeast(0.0001)).roundToLong()
+        }
+
+        val startDay = normalizeDayStart(trip.startDateMillis.coerceAtLeast(1L))
+        val todayDay = normalizeDayStart(nowMillis)
+        val endDay = if (trip.endDateMillis > 0L) normalizeDayStart(trip.endDateMillis) else todayDay
+        val effectiveEndDay = minOf(todayDay, endDay)
+        val daysElapsed = if (todayDay < startDay) {
+            0
+        } else {
+            (((effectiveEndDay - startDay) / ONE_DAY_MILLIS).toInt() + 1).coerceAtLeast(1)
+        }
+        val plannedDays = if (trip.endDateMillis > 0L && trip.endDateMillis >= trip.startDateMillis) {
+            (((normalizeDayStart(trip.endDateMillis) - startDay) / ONE_DAY_MILLIS).toInt() + 1).coerceAtLeast(1)
+        } else {
+            null
+        }
+        val dailyBurn = if (daysElapsed > 0) totalSpent / daysElapsed else totalSpent
+
+        val categoryBreakdown = tripTx
+            .groupBy { it.categoryEnum }
+            .map { (cat, list) ->
+                val spent = list.sumOf { it.amountCents }
+                CategoryBreakdownItem(
+                    category = cat,
+                    spentCents = spent,
+                    budgetCents = 0L,
+                    shareFraction = if (totalSpent > 0L) spent.toFloat() / totalSpent.toFloat() else 0f,
+                    transactionCount = list.size
+                )
+            }
+            .sortedByDescending { it.spentCents }
+
+        val paymentSources = tripTx
+            .groupBy { it.paymentSourceEnum }
+            .map { (src, list) ->
+                val amt = list.sumOf { it.amountCents }
+                PaymentSourceBreakdown(
+                    source = src,
+                    totalCents = amt,
+                    shareFraction = if (totalSpent > 0L) amt.toFloat() / totalSpent.toFloat() else 0f
+                )
+            }
+            .sortedByDescending { it.totalCents }
+
+        return TripSummary(
+            trip = trip,
+            transactions = tripTx,
+            totalSpentCents = totalSpent,
+            homeEquivalentSpentCents = homeEquivalent,
+            daysElapsed = daysElapsed,
+            plannedDays = plannedDays,
+            dailyBurnCents = dailyBurn,
+            categoryBreakdown = categoryBreakdown,
+            paymentSources = paymentSources,
+            isActive = isActive
+        )
+    }
+
     fun computePeriodReport(
         allTransactions: List<SpendingTransaction>,
         budgets: List<CategoryBudget>,
         period: ReportPeriod,
         customStartMillis: Long?,
         customEndMillis: Long?,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        trips: List<Trip> = emptyList(),
+        tripFilter: ReportTripFilter = ReportTripFilter.ExcludeTrips,
+        homeCurrencyCode: String = "PHP"
     ): PeriodReportData {
         val (startMillis, endMillis) = computePeriodBounds(period, customStartMillis, customEndMillis, nowMillis)
-        val filtered = allTransactions
+        val tripMap = trips.associateBy { it.id }
+
+        val scopeFiltered = allTransactions
             .filter { it.occurredAtMillis in startMillis..endMillis }
+            .filter { tx ->
+                when (tripFilter) {
+                    is ReportTripFilter.ExcludeTrips -> tx.tripId.isNullOrBlank()
+                    is ReportTripFilter.IncludeAllTrips -> true
+                    is ReportTripFilter.SpecificTrip -> tx.tripId == tripFilter.tripId
+                }
+            }
             .sortedByDescending { it.occurredAtMillis }
 
-        val totalSpent = filtered.sumOf { it.amountCents }
-        val count = filtered.size
+        var includesConvertedTrips = false
+        val effectiveCurrencyCode = when (tripFilter) {
+            is ReportTripFilter.SpecificTrip -> tripMap[tripFilter.tripId]?.currencyCode ?: homeCurrencyCode
+            else -> homeCurrencyCode
+        }
+
+        val normalizedTransactions = if (tripFilter is ReportTripFilter.IncludeAllTrips) {
+            scopeFiltered.map { tx ->
+                val tId = tx.tripId
+                val trip = if (!tId.isNullOrBlank()) tripMap[tId] else null
+                if (trip != null && !trip.currencyCode.equals(homeCurrencyCode, ignoreCase = true)) {
+                    includesConvertedTrips = true
+                    val convertedCents = (tx.amountCents.toDouble() * trip.exchangeRateToHome.coerceAtLeast(0.0001))
+                        .roundToLong()
+                        .coerceAtLeast(1L)
+                    tx.copy(amountCents = convertedCents)
+                } else {
+                    tx
+                }
+            }
+        } else {
+            scopeFiltered
+        }
+
+        val totalSpent = normalizedTransactions.sumOf { it.amountCents }
+        val count = normalizedTransactions.size
         val avgPerTx = if (count > 0) totalSpent / count else 0L
 
-        val trendBuckets = buildTrendBuckets(filtered, period, startMillis, endMillis)
+        val trendBuckets = buildTrendBuckets(normalizedTransactions, period, startMillis, endMillis)
 
         val budgetMap = budgets.associateBy { it.categoryEnum }
-        val byCategory = filtered.groupBy { it.categoryEnum }
+        val byCategory = normalizedTransactions.groupBy { it.categoryEnum }
+        val showAllCategoriesInMonth = period == ReportPeriod.MONTH && tripFilter is ReportTripFilter.ExcludeTrips
         val categoryBreakdown = SpendingCategory.entries
             .map { cat ->
                 val list = byCategory[cat].orEmpty()
@@ -257,10 +389,10 @@ object LedgerAnalytics {
                     transactionCount = list.size
                 )
             }
-            .filter { it.spentCents > 0L || period == ReportPeriod.MONTH }
+            .filter { it.spentCents > 0L || showAllCategoriesInMonth }
             .sortedByDescending { it.spentCents }
 
-        val topMerchants = filtered
+        val topMerchants = normalizedTransactions
             .groupBy { it.merchant.trim() }
             .map { (merchant, list) ->
                 val dominantCat = list.groupBy { it.categoryEnum }
@@ -275,7 +407,7 @@ object LedgerAnalytics {
             .sortedByDescending { it.totalCents }
             .take(5)
 
-        val paymentSources = filtered
+        val paymentSources = normalizedTransactions
             .groupBy { it.paymentSourceEnum }
             .map { (src, list) ->
                 val amt = list.sumOf { it.amountCents }
@@ -303,7 +435,9 @@ object LedgerAnalytics {
             trendBuckets = trendBuckets,
             categoryBreakdown = categoryBreakdown,
             topMerchants = topMerchants,
-            paymentSources = paymentSources
+            paymentSources = paymentSources,
+            currencyCode = effectiveCurrencyCode,
+            includesConvertedTrips = includesConvertedTrips
         )
     }
 

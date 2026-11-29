@@ -88,6 +88,7 @@ import com.example.core.configureAppCheck
 import com.example.data.categorization.MerchantCategorizer
 import com.example.data.model.SpendingTransaction
 import com.example.data.model.ThemeModePreference
+import com.example.data.model.Trip
 import com.example.data.preferences.AppPreferencesStore
 import com.example.data.remote.GitHubUpdateRepository
 import com.example.data.repository.LedgerRepository
@@ -97,11 +98,13 @@ import com.example.ui.auth.OnboardingScreen
 import com.example.ui.auth.performSignOut
 import com.example.ui.components.springPressScale
 import com.example.ui.screens.AddRecurringPresetDialog
+import com.example.ui.screens.CreateEditTripDialog
 import com.example.ui.screens.ManualEntrySheet
 import com.example.ui.screens.OverviewScreen
 import com.example.ui.screens.PlanScreen
 import com.example.ui.screens.ReportsScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.TripDetailSheet
 import com.example.ui.theme.LocalLedgerExtraColors
 import com.example.ui.theme.PlusJakartaSansFamily
 import com.example.ui.theme.SageLedgerTheme
@@ -310,6 +313,7 @@ private fun AuthenticatedLedgerShell(
     val dashboardState by viewModel.dashboardState.collectAsStateWithLifecycle()
     val reportState by viewModel.reportState.collectAsStateWithLifecycle()
     val selectedPeriod by viewModel.selectedPeriod.collectAsStateWithLifecycle()
+    val reportTripFilter by viewModel.reportTripFilter.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val githubUpdateNotice by viewModel.githubUpdateNotice.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
@@ -325,18 +329,28 @@ private fun AuthenticatedLedgerShell(
 
     var showManualEntrySheet by remember { mutableStateOf(false) }
     var editingTransaction by remember { mutableStateOf<SpendingTransaction?>(null) }
+    var manualEntryDefaultTripId by remember { mutableStateOf<String?>(null) }
     var showAddPresetDialog by remember { mutableStateOf(false) }
+    var showTripEditorDialog by remember { mutableStateOf(false) }
+    var editingTrip by remember { mutableStateOf<Trip?>(null) }
+    var selectedTripDetailId by remember { mutableStateOf<String?>(null) }
 
     val dashboardData = (dashboardState as? com.example.ui.viewmodel.UiState.Success)?.data
     val currencyCode = dashboardData?.settings?.currencyCode ?: "PHP"
     val monthlyBudgetCents = dashboardData?.settings?.monthlyBudgetCents ?: 0L
     val merchantRules = dashboardData?.merchantRules.orEmpty()
+    val trips = dashboardData?.trips.orEmpty()
+    val activeTripId = dashboardData?.settings?.activeTripId?.takeIf { it.isNotBlank() }
+    val selectedTripSummary = selectedTripDetailId?.let { id ->
+        dashboardData?.tripSummaries?.firstOrNull { it.trip.id == id }
+    }
 
     LaunchedEffect(deepLinkTransactionId, dashboardData) {
         if (!deepLinkTransactionId.isNullOrBlank() && dashboardData != null) {
             val match = dashboardData.transactions.firstOrNull { it.id == deepLinkTransactionId }
             if (match != null) {
                 editingTransaction = match
+                manualEntryDefaultTripId = null
                 showManualEntrySheet = true
                 onConsumeDeepLink()
             }
@@ -392,6 +406,7 @@ private fun AuthenticatedLedgerShell(
 
     val openNewExpense: () -> Unit = {
         editingTransaction = null
+        manualEntryDefaultTripId = activeTripId
         showManualEntrySheet = true
     }
 
@@ -466,10 +481,11 @@ private fun AuthenticatedLedgerShell(
                             OverviewScreen(
                                 state = dashboardState,
                                 updateNotice = githubUpdateNotice,
-                                onQuickAddPreset = { preset -> viewModel.quickAddPreset(preset) },
+                                onQuickAddPreset = { preset -> viewModel.quickAddPreset(preset, activeTripId) },
                                 onAddPresetClicked = { showAddPresetDialog = true },
                                 onTransactionClick = { tx ->
                                     editingTransaction = tx
+                                    manualEntryDefaultTripId = null
                                     showManualEntrySheet = true
                                 },
                                 onConfirmTransaction = { tx -> viewModel.confirmTransaction(tx) },
@@ -488,7 +504,14 @@ private fun AuthenticatedLedgerShell(
                                 },
                                 onNavigateToReports = { navigateToTab(ROUTE_REPORTS) },
                                 onNavigateToPlan = { navigateToTab(ROUTE_PLAN) },
-                                onNavigateToSettings = { navigateToTab(ROUTE_SETTINGS) }
+                                onNavigateToSettings = { navigateToTab(ROUTE_SETTINGS) },
+                                onOpenTripDetail = { summary -> selectedTripDetailId = summary.trip.id },
+                                onPauseActiveTrip = { viewModel.setActiveTrip(null) },
+                                onLogActiveTripExpense = { tripId ->
+                                    editingTransaction = null
+                                    manualEntryDefaultTripId = tripId
+                                    showManualEntrySheet = true
+                                }
                             )
                         }
 
@@ -498,6 +521,9 @@ private fun AuthenticatedLedgerShell(
                                 selectedPeriod = selectedPeriod,
                                 currencyCode = currencyCode,
                                 monthlyBudgetCents = monthlyBudgetCents,
+                                trips = trips,
+                                reportTripFilter = reportTripFilter,
+                                onSelectTripFilter = { viewModel.selectReportTripFilter(it) },
                                 onSelectPeriod = { viewModel.selectPeriod(it) },
                                 onSelectCustomRange = { s, e -> viewModel.setCustomDateRange(s, e) }
                             )
@@ -509,10 +535,16 @@ private fun AuthenticatedLedgerShell(
                                 onSaveCategoryBudget = { cat, limit ->
                                     viewModel.saveCategoryBudget(cat, limit)
                                 },
-                                onQuickAddPreset = { preset -> viewModel.quickAddPreset(preset) },
+                                onQuickAddPreset = { preset -> viewModel.quickAddPreset(preset, activeTripId) },
                                 onDeletePreset = { viewModel.deleteRecurringPreset(it) },
                                 onAddPresetClicked = { showAddPresetDialog = true },
-                                onOpenSettings = { navigateToTab(ROUTE_SETTINGS) }
+                                onOpenSettings = { navigateToTab(ROUTE_SETTINGS) },
+                                onCreateTrip = {
+                                    editingTrip = null
+                                    showTripEditorDialog = true
+                                },
+                                onSelectTrip = { summary -> selectedTripDetailId = summary.trip.id },
+                                onToggleActiveTrip = { tripId -> viewModel.setActiveTrip(tripId) }
                             )
                         }
 
@@ -559,18 +591,83 @@ private fun AuthenticatedLedgerShell(
         }
     }
 
+    if (selectedTripSummary != null && dashboardData != null) {
+        TripDetailSheet(
+            summary = selectedTripSummary,
+            allTransactions = dashboardData.transactions,
+            allTrips = trips,
+            homeCurrencyCode = currencyCode,
+            onSetActive = { active ->
+                viewModel.setActiveTrip(if (active) selectedTripSummary.trip.id else null)
+            },
+            onEditTrip = {
+                editingTrip = selectedTripSummary.trip
+                showTripEditorDialog = true
+            },
+            onDeleteTrip = {
+                viewModel.deleteTrip(selectedTripSummary.trip.id)
+                selectedTripDetailId = null
+            },
+            onLogExpense = {
+                editingTransaction = null
+                manualEntryDefaultTripId = selectedTripSummary.trip.id
+                showManualEntrySheet = true
+            },
+            onTransactionClick = { tx ->
+                editingTransaction = tx
+                manualEntryDefaultTripId = null
+                showManualEntrySheet = true
+            },
+            onConfirmTransaction = { tx -> viewModel.confirmTransaction(tx) },
+            onBulkAssign = { ids, assignToTrip ->
+                viewModel.bulkAssignTransactionsToTrip(
+                    transactionIds = ids,
+                    tripId = if (assignToTrip) selectedTripSummary.trip.id else null
+                )
+            },
+            onDismiss = { selectedTripDetailId = null }
+        )
+    }
+
+    if (showTripEditorDialog) {
+        CreateEditTripDialog(
+            editingTrip = editingTrip,
+            isCurrentlyActive = editingTrip != null && editingTrip?.id == activeTripId,
+            homeCurrencyCode = currencyCode,
+            onSave = { existingId, name, startMillis, endMillis, budgetCents, tripCurrency, rate, note, setAsActive ->
+                viewModel.saveTrip(
+                    existingId = existingId,
+                    name = name,
+                    startDateMillis = startMillis,
+                    endDateMillis = endMillis,
+                    budgetCents = budgetCents,
+                    currencyCode = tripCurrency,
+                    exchangeRateToHome = rate,
+                    note = note,
+                    setAsActive = setAsActive
+                )
+            },
+            onDismiss = {
+                showTripEditorDialog = false
+                editingTrip = null
+            }
+        )
+    }
+
     if (showManualEntrySheet) {
         ManualEntrySheet(
             editingTransaction = editingTransaction,
             currencyCode = currencyCode,
             merchantRules = merchantRules,
+            trips = trips,
+            defaultTripId = manualEntryDefaultTripId,
             onSuggestCategory = { merchant, snippet, callback ->
                 viewModel.suggestCategoryForMerchant(merchant, snippet, merchantRules, callback)
             },
             onParseSnippet = { snippet, onParsed, onUnrecognized ->
                 viewModel.parseSnippetAndCategorize(snippet, merchantRules, onParsed, onUnrecognized)
             },
-            onSave = { existingId, merchant, amountCents, category, source, note, snippet, millis, rememberRule ->
+            onSave = { existingId, merchant, amountCents, category, source, note, snippet, millis, rememberRule, tripId ->
                 viewModel.saveTransaction(
                     existingId = existingId,
                     merchant = merchant,
@@ -580,13 +677,15 @@ private fun AuthenticatedLedgerShell(
                     note = note,
                     rawSnippet = snippet,
                     occurredAtMillis = millis,
-                    rememberMerchantRule = rememberRule
+                    rememberMerchantRule = rememberRule,
+                    tripId = tripId
                 )
             },
             onDelete = { txId -> viewModel.deleteTransaction(txId) },
             onDismiss = {
                 showManualEntrySheet = false
                 editingTransaction = null
+                manualEntryDefaultTripId = null
             }
         )
     }

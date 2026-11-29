@@ -90,6 +90,8 @@ import com.example.data.model.RecurringPreset
 import com.example.data.model.SavingsProjection
 import com.example.data.model.SpendingTransaction
 import com.example.data.model.ThemeModePreference
+import com.example.data.model.Trip
+import com.example.data.model.TripSummary
 import com.example.notifications.SpendingAlertNotifier
 import com.example.notifications.TransactionNotificationListenerService
 import com.example.ui.components.AccountProfileSheet
@@ -108,9 +110,11 @@ import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import kotlin.math.roundToInt
+import kotlin.math.roundToLong
 
 private enum class TransactionFilter(val label: String, val source: PaymentSource? = null) {
     ALL("All"),
+    TRIPS("Trips"),
     E_WALLET("E-Wallet", PaymentSource.E_WALLET),
     GOOGLE_PAY("GPay", PaymentSource.GOOGLE_PAY),
     CREDIT_CARD("Card", PaymentSource.CREDIT_CARD),
@@ -145,6 +149,9 @@ fun OverviewScreen(
     onNavigateToReports: () -> Unit = {},
     onNavigateToPlan: () -> Unit = {},
     onNavigateToSettings: () -> Unit = {},
+    onOpenTripDetail: (TripSummary) -> Unit = {},
+    onPauseActiveTrip: () -> Unit = {},
+    onLogActiveTripExpense: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -270,26 +277,30 @@ fun OverviewScreen(
             is UiState.Success -> {
                 val data = state.data
                 val currency = data.settings.currencyCode
+                val tripMap = remember(data.trips) { data.trips.associateBy { it.id } }
 
-                val filteredTransactions = remember(data.transactions, searchQuery, activeFilter) {
+                val filteredTransactions = remember(data.transactions, tripMap, searchQuery, activeFilter) {
                     val query = searchQuery.trim().lowercase(Locale.US)
                     data.transactions
                         .filter { tx ->
                             val matchesFilter = when (activeFilter) {
                                 TransactionFilter.ALL -> true
+                                TransactionFilter.TRIPS -> !tx.tripId.isNullOrBlank()
                                 TransactionFilter.NEEDS_REVIEW -> tx.needsReview
                                 else -> tx.paymentSourceEnum == activeFilter.source
                             }
+                            val tripNameMatch = tx.tripId?.let { tripMap[it]?.name?.lowercase(Locale.US)?.contains(query) } == true
                             val matchesQuery = query.isEmpty() ||
                                 tx.merchant.lowercase(Locale.US).contains(query) ||
                                 tx.categoryEnum.displayName.lowercase(Locale.US).contains(query) ||
-                                tx.note.lowercase(Locale.US).contains(query)
+                                tx.note.lowercase(Locale.US).contains(query) ||
+                                tripNameMatch
                             matchesFilter && matchesQuery
                         }
                         .take(30)
                 }
-                val groupedTransactions = remember(filteredTransactions) {
-                    groupTransactionsByDay(filteredTransactions)
+                val groupedTransactions = remember(filteredTransactions, tripMap, currency) {
+                    groupTransactionsByDay(filteredTransactions, tripMap, currency)
                 }
 
                 LazyColumn(
@@ -323,7 +334,7 @@ fun OverviewScreen(
                         )
                     }
 
-                    // 2. Signature Charcoal Hero Card + Ring Gauge
+                    // 2. Signature Charcoal Hero Card + Ring Gauge (regular monthly spending)
                     item(key = "charcoal_spending_hero") {
                         AnimatedEntrance {
                             MonthlySpendingHeroCard(
@@ -333,6 +344,23 @@ fun OverviewScreen(
                                 onPeriodClick = onNavigateToReports,
                                 modifier = Modifier.padding(horizontal = 16.dp)
                             )
+                        }
+                    }
+
+                    // 2b. Active Trip Auto-Tag Banner (when a trip is currently active)
+                    val activeTrip = data.activeTripSummary
+                    if (activeTrip != null) {
+                        item(key = "active_trip_banner") {
+                            AnimatedEntrance {
+                                ActiveTripBannerCard(
+                                    summary = activeTrip,
+                                    homeCurrencyCode = currency,
+                                    onOpenTrip = { onOpenTripDetail(activeTrip) },
+                                    onLogTripSpend = { onLogActiveTripExpense(activeTrip.trip.id) },
+                                    onPauseAutoTag = onPauseActiveTrip,
+                                    modifier = Modifier.padding(horizontal = 16.dp)
+                                )
+                            }
                         }
                     }
 
@@ -558,12 +586,12 @@ fun OverviewScreen(
                                 TransactionFilter.entries.forEach { filter ->
                                     val selected = activeFilter == filter
                                     val selectedBg = when {
-                                        filter == TransactionFilter.E_WALLET -> extraColors.cobaltAccent
+                                        filter == TransactionFilter.E_WALLET || filter == TransactionFilter.TRIPS -> extraColors.cobaltAccent
                                         filter == TransactionFilter.NEEDS_REVIEW -> extraColors.expenseCoral
                                         else -> extraColors.contrastPillBg
                                     }
                                     val selectedText = when {
-                                        filter == TransactionFilter.E_WALLET || filter == TransactionFilter.NEEDS_REVIEW -> Color.White
+                                        filter == TransactionFilter.E_WALLET || filter == TransactionFilter.TRIPS || filter == TransactionFilter.NEEDS_REVIEW -> Color.White
                                         else -> extraColors.contrastPillText
                                     }
 
@@ -705,9 +733,11 @@ fun OverviewScreen(
                                         .clip(RoundedCornerShape(22.dp))
                                 ) {
                                     group.items.forEachIndexed { idx, tx ->
+                                        val txTrip = tx.tripId?.let { tripMap[it] }
                                         LedgerTransactionRow(
                                             transaction = tx,
-                                            currencyCode = currency,
+                                            currencyCode = txTrip?.currencyCode ?: currency,
+                                            tripName = txTrip?.name,
                                             onClick = { onTransactionClick(tx) },
                                             onSwipeConfirm = onConfirmTransaction,
                                             showBottomDivider = idx < group.items.lastIndex
@@ -1086,7 +1116,11 @@ private fun SummaryBentoCard(
     }
 }
 
-private fun groupTransactionsByDay(transactions: List<SpendingTransaction>): List<DayTransactionGroup> {
+private fun groupTransactionsByDay(
+    transactions: List<SpendingTransaction>,
+    tripMap: Map<String, Trip> = emptyMap(),
+    homeCurrencyCode: String = "PHP"
+): List<DayTransactionGroup> {
     if (transactions.isEmpty()) return emptyList()
     val cal = Calendar.getInstance()
     val nowCal = Calendar.getInstance()
@@ -1119,10 +1153,18 @@ private fun groupTransactionsByDay(transactions: List<SpendingTransaction>): Lis
                 dYear == yestYear && dDay == yestDayOfYear -> "Yesterday"
                 else -> fullDateFmt.format(Date(dayStart))
             }
+            val dayHomeTotal = list.sumOf { tx ->
+                val trip = tx.tripId?.let { tripMap[it] }
+                if (trip != null && !trip.currencyCode.equals(homeCurrencyCode, ignoreCase = true)) {
+                    (tx.amountCents.toDouble() * trip.exchangeRateToHome.coerceAtLeast(0.0001)).roundToLong()
+                } else {
+                    tx.amountCents
+                }
+            }
             DayTransactionGroup(
                 dayKey = dayStart,
                 headerLabel = label,
-                dayTotalCents = list.sumOf { it.amountCents },
+                dayTotalCents = dayHomeTotal,
                 items = list.sortedByDescending { it.occurredAtMillis }
             )
         }

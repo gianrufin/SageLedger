@@ -1,10 +1,13 @@
+import { createRequire } from "node:module";
+import { test, before, after, beforeEach } from "node:test";
+import fs from "node:fs";
+
+const require = createRequire(import.meta.url);
 const {
   initializeTestEnvironment,
   assertFails,
   assertSucceeds,
 } = require("@firebase/rules-unit-testing");
-const { test, before, after, beforeEach } = require("node:test");
-const fs = require("node:fs");
 
 let testEnv;
 const PROJECT_ID = process.env.GCP_PROJECT || "demo-no-project";
@@ -69,7 +72,8 @@ test("Unauthenticated users cannot read or write any collection", async () => {
 });
 
 test("Authenticated owner can create, list, partially update, and delete transactions", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email_verified: true }).firestore();
+  const unverifiedAliceDb = testEnv.authenticatedContext(ALICE_UID, { email_verified: false }).firestore();
   const created = new Date(Date.now() - 5000);
   const txRef = aliceDb
     .collection("users")
@@ -82,7 +86,28 @@ test("Authenticated owner can create, list, partially update, and delete transac
     aliceDb.collection("users").doc(ALICE_UID).collection("transactions").get()
   );
 
-  // Create without rawSnippet (optional omitted)
+  // Unverified user cannot write
+  await assertFails(
+    unverifiedAliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("transactions")
+      .doc("tx_unverified")
+      .set({
+        userId: ALICE_UID,
+        merchant: "Shell Station",
+        amountCents: 3850,
+        category: "TRANSPORT_FUEL",
+        paymentSource: "CREDIT_CARD",
+        note: "",
+        occurredAtMillis: Date.now() - 2000,
+        needsReview: false,
+        createdAt: created,
+        updatedAt: created,
+      })
+  );
+
+  // Create without rawSnippet or tripId (optional omitted)
   await assertSucceeds(
     txRef.set({
       userId: ALICE_UID,
@@ -98,14 +123,26 @@ test("Authenticated owner can create, list, partially update, and delete transac
     })
   );
 
-  // Partial update preserving createdAt and userId
+  // Partial update attaching tripId and confirming review
   await assertSucceeds(
     txRef.update({
       category: "TRANSPORT_FUEL",
+      tripId: "trip_tokyo_2026",
       needsReview: false,
       updatedAt: new Date(Date.now() - 1000),
     })
   );
+
+  // Detach tripId using FieldValue.delete()
+  const FieldValue = aliceDb.constructor.FieldValue;
+  if (FieldValue && typeof FieldValue.delete === "function") {
+    await assertSucceeds(
+      txRef.update({
+        tripId: FieldValue.delete(),
+        updatedAt: new Date(Date.now() - 800),
+      })
+    );
+  }
 
   // Reject ghost field
   await assertFails(
@@ -169,9 +206,9 @@ test("Authenticated owner can create, list, partially update, and delete transac
   await assertSucceeds(txRef.delete());
 });
 
-test("Cross-user isolation blocks Bob from Alice's transactions, budgets, presets, rules, and settings", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+test("Cross-user isolation blocks Bob from Alice's transactions, trips, budgets, presets, rules, and settings", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email_verified: true }).firestore();
   const now = new Date(Date.now() - 1000);
 
   await assertSucceeds(
@@ -189,8 +226,39 @@ test("Cross-user isolation blocks Bob from Alice's transactions, budgets, preset
       })
   );
 
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("trips")
+      .doc("trip_boracay")
+      .set({
+        userId: ALICE_UID,
+        name: "Boracay Weekend",
+        startDateMillis: Date.now() - 86400000,
+        endDateMillis: Date.now() + 86400000,
+        budgetCents: 1500000,
+        currencyCode: "PHP",
+        exchangeRateToHome: 1.0,
+        note: "Flights & hotel",
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
   await assertFails(
     bobDb.collection("users").doc(ALICE_UID).collection("budgets").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("trips").get()
+  );
+  await assertFails(
+    bobDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("trips")
+      .doc("trip_boracay")
+      .update({ name: "Hacked", updatedAt: now })
   );
   await assertFails(
     bobDb
@@ -218,9 +286,60 @@ test("Cross-user isolation blocks Bob from Alice's transactions, budgets, preset
   );
 });
 
-test("Owner can manage budgets, recurringPresets, merchantRules, and settings", async () => {
-  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+test("Owner can manage trips, budgets, recurringPresets, merchantRules, and settings with activeTripId", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email_verified: true }).firestore();
   const now = new Date(Date.now() - 2000);
+
+  const tripRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("trips")
+    .doc("trip_tokyo");
+
+  await assertSucceeds(
+    tripRef.set({
+      userId: ALICE_UID,
+      name: "Tokyo Autumn",
+      startDateMillis: Date.now() - 100000,
+      endDateMillis: Date.now() + 500000,
+      budgetCents: 12000000,
+      currencyCode: "JPY",
+      exchangeRateToHome: 0.38,
+      note: "Food & JR pass",
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Reject invalid trip end date before start date
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("trips")
+      .doc("trip_bad_dates")
+      .set({
+        userId: ALICE_UID,
+        name: "Invalid Dates",
+        startDateMillis: 200000,
+        endDateMillis: 100000,
+        budgetCents: 0,
+        currencyCode: "PHP",
+        exchangeRateToHome: 1.0,
+        note: "",
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  // Update trip budget and note
+  await assertSucceeds(
+    tripRef.update({
+      budgetCents: 15000000,
+      note: "Updated budget",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
 
   await assertSucceeds(
     aliceDb
@@ -280,7 +399,23 @@ test("Owner can manage budgets, recurringPresets, merchantRules, and settings", 
       .doc("preferences")
       .update({
         monthlyBudgetCents: 240000,
+        activeTripId: "trip_tokyo",
         updatedAt: new Date(Date.now() - 500),
       })
   );
+
+  // Clear activeTripId
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("settings")
+      .doc("preferences")
+      .update({
+        activeTripId: "",
+        updatedAt: new Date(Date.now() - 200),
+      })
+  );
+
+  await assertSucceeds(tripRef.delete());
 });

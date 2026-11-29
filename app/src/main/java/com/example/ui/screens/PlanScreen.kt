@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.FlightTakeoff
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.Tune
@@ -58,6 +59,7 @@ import androidx.compose.ui.unit.sp
 import com.example.core.CurrencyFormatter
 import com.example.data.model.RecurringPreset
 import com.example.data.model.SpendingCategory
+import com.example.data.model.TripSummary
 import com.example.ui.components.CircularPercentRing
 import com.example.ui.components.CrispCard
 import com.example.ui.components.HatchedGoalProgressBar
@@ -81,6 +83,9 @@ fun PlanScreen(
     onDeletePreset: (String) -> Unit,
     onAddPresetClicked: () -> Unit,
     onOpenSettings: () -> Unit,
+    onCreateTrip: () -> Unit = {},
+    onSelectTrip: (TripSummary) -> Unit = {},
+    onToggleActiveTrip: (String?) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val extraColors = LocalLedgerExtraColors.current
@@ -372,6 +377,90 @@ fun PlanScreen(
                                     currencyCode = currency
                                 )
                             }
+                        }
+                    }
+
+                    item(key = "trips_section_header") {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "TRIPS & TRAVEL",
+                                style = MonoCodeStyle.copy(fontSize = 11.sp, letterSpacing = 0.7.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            TextButton(
+                                onClick = onCreateTrip,
+                                modifier = Modifier.testTag("add_trip_button")
+                            ) {
+                                Text("+ New trip")
+                            }
+                        }
+                    }
+
+                    if (data.tripSummaries.isEmpty()) {
+                        item(key = "empty_trips_card") {
+                            CrispCard(
+                                onClick = onCreateTrip,
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = extraColors.cobaltContainer,
+                                        modifier = Modifier.size(42.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.FlightTakeoff,
+                                                contentDescription = null,
+                                                tint = extraColors.cobaltAccent,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+                                    }
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Separate travel spending",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = "Track a trip in its own currency & budget without skewing your monthly pace.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    OutlinedButton(onClick = onCreateTrip) {
+                                        Text("Create")
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        items(
+                            items = data.tripSummaries,
+                            key = { "trip_card_${it.trip.id}" }
+                        ) { summary ->
+                            TripSummaryCard(
+                                summary = summary,
+                                homeCurrencyCode = currency,
+                                onClick = { onSelectTrip(summary) },
+                                onToggleActive = {
+                                    onToggleActiveTrip(if (summary.isActive) null else summary.trip.id)
+                                }
+                            )
                         }
                     }
 

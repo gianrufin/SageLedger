@@ -225,7 +225,8 @@ fun LedgerTransactionRow(
     onSwipeConfirm: (SpendingTransaction) -> Unit,
     showBottomDivider: Boolean = true,
     modifier: Modifier = Modifier,
-    dismissOutOnConfirm: Boolean = false
+    dismissOutOnConfirm: Boolean = false,
+    tripName: String? = null
 ) {
     val extraColors = LocalLedgerExtraColors.current
 
@@ -234,6 +235,7 @@ fun LedgerTransactionRow(
             LedgerRowContent(
                 transaction = transaction,
                 currencyCode = currencyCode,
+                tripName = tripName,
                 onClick = onClick
             )
         } else {
@@ -282,6 +284,7 @@ fun LedgerTransactionRow(
                     LedgerRowContent(
                         transaction = transaction,
                         currencyCode = currencyCode,
+                        tripName = tripName,
                         onClick = onClick
                     )
                 }
@@ -302,6 +305,7 @@ fun LedgerTransactionRow(
 private fun LedgerRowContent(
     transaction: SpendingTransaction,
     currencyCode: String,
+    tripName: String? = null,
     onClick: () -> Unit
 ) {
     val category = transaction.categoryEnum
@@ -353,13 +357,38 @@ private fun LedgerRowContent(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Text(
-                text = transaction.merchant,
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                color = MaterialTheme.colorScheme.onSurface,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = transaction.merchant,
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                if (!tripName.isNullOrBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = extraColors.cobaltContainer
+                    ) {
+                        Text(
+                            text = tripName,
+                            style = BentoEyebrowStyle.copy(
+                                fontSize = 9.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.1.sp
+                            ),
+                            color = extraColors.onCobaltContainer,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
             val metaText = buildString {
                 append(category.shortLabel)
                 append(" · ")
@@ -416,7 +445,8 @@ fun SwipeableTransactionRowCard(
     onClick: () -> Unit,
     onSwipeConfirm: (SpendingTransaction) -> Unit,
     modifier: Modifier = Modifier,
-    dismissOutOnConfirm: Boolean = false
+    dismissOutOnConfirm: Boolean = false,
+    tripName: String? = null
 ) {
     CrispCard(
         shape = RoundedCornerShape(18.dp),
@@ -430,7 +460,8 @@ fun SwipeableTransactionRowCard(
             onClick = onClick,
             onSwipeConfirm = onSwipeConfirm,
             showBottomDivider = false,
-            dismissOutOnConfirm = dismissOutOnConfirm
+            dismissOutOnConfirm = dismissOutOnConfirm,
+            tripName = tripName
         )
     }
 }
