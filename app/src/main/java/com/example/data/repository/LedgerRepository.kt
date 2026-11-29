@@ -377,6 +377,105 @@ class LedgerRepository(
         }
     }
 
+    suspend fun getTransactionOnce(userId: String, transactionId: String): SpendingTransaction? {
+        val docPath = "users/$userId/transactions/$transactionId"
+        return try {
+            val uid = requireActiveUid(userId)
+            if (transactionId.isBlank() || !VALID_DOC_ID_REGEX.matches(transactionId)) return null
+            val snap = db.collection("users").document(uid)
+                .collection("transactions").document(transactionId)
+                .get()
+                .await()
+            if (!snap.exists()) null else snap.toObject(
+                SpendingTransaction::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docPath)
+            null
+        }
+    }
+
+    suspend fun getTripsOnce(userId: String): List<Trip> {
+        val path = "users/$userId/trips"
+        return try {
+            val uid = requireActiveUid(userId)
+            db.collection("users").document(uid)
+                .collection("trips")
+                .whereEqualTo("userId", uid)
+                .get()
+                .await()
+                .toObjects(
+                    Trip::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+                .sortedByDescending { it.startDateMillis }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            emptyList()
+        }
+    }
+
+    suspend fun confirmTransactionById(userId: String, transactionId: String): Result<Unit> {
+        val docPath = "users/$userId/transactions/$transactionId"
+        return try {
+            val uid = requireActiveUid(userId)
+            require(transactionId.isNotBlank() && VALID_DOC_ID_REGEX.matches(transactionId)) {
+                "Invalid transaction ID."
+            }
+            db.collection("users").document(uid)
+                .collection("transactions").document(transactionId)
+                .update(
+                    mapOf(
+                        "needsReview" to false,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                )
+                .await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun confirmTransactionsBatch(userId: String, transactionIds: List<String>): Result<Int> {
+        val docPath = "users/$userId/transactions"
+        return try {
+            val uid = requireActiveUid(userId)
+            val targetIds = transactionIds.distinct()
+                .filter { it.isNotBlank() && VALID_DOC_ID_REGEX.matches(it) }
+            if (targetIds.isEmpty()) return Result.success(0)
+
+            val txCol = db.collection("users").document(uid).collection("transactions")
+            for (chunk in targetIds.chunked(BATCH_WRITE_LIMIT)) {
+                val batch = db.batch()
+                chunk.forEach { txId ->
+                    batch.update(
+                        txCol.document(txId),
+                        mapOf(
+                            "needsReview" to false,
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+            Result.success(targetIds.size)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun addTrip(
         userId: String,
         name: String,

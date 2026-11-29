@@ -63,6 +63,19 @@ enum class ThemeModePreference(val label: String) {
     }
 }
 
+enum class AccentThemePalette(val displayName: String) {
+    SAGE_EMERALD("Sage Emerald"),
+    OCEAN_COBALT("Ocean Cobalt"),
+    DEEP_TEAL("Deep Teal"),
+    SLATE_INDIGO("Slate Indigo"),
+    WARM_TERRACOTTA("Warm Terracotta");
+
+    companion object {
+        fun fromRaw(raw: String?): AccentThemePalette =
+            entries.firstOrNull { it.name == raw } ?: SAGE_EMERALD
+    }
+}
+
 enum class ReportPeriod(val label: String) {
     DAY("Day"),
     WEEK("Week"),
@@ -262,7 +275,8 @@ data class PeriodReportData(
     val topMerchants: List<MerchantTotalItem>,
     val paymentSources: List<PaymentSourceBreakdown>,
     val currencyCode: String = "PHP",
-    val includesConvertedTrips: Boolean = false
+    val includesConvertedTrips: Boolean = false,
+    val filteredTransactions: List<SpendingTransaction> = emptyList()
 )
 
 data class TripSummary(

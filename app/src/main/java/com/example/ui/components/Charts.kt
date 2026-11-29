@@ -62,6 +62,7 @@ import com.example.data.model.SavingsProjection
 import com.example.data.model.TrendBucket
 import com.example.ui.theme.BentoEyebrowStyle
 import com.example.ui.theme.LocalLedgerExtraColors
+import com.example.ui.theme.LocalPrivacyMask
 import com.example.ui.theme.TabularAmountStyle
 import kotlin.math.PI
 import kotlin.math.atan2
@@ -143,8 +144,9 @@ fun LiveSpendSparklineChart(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     border = BorderStroke(0.8.dp, lineColor.copy(alpha = 0.45f))
                 ) {
+                    val isPrivacyMasked = LocalPrivacyMask.current
                     Text(
-                        text = "${if (isFuture) "Proj. " else ""}Day ${activeDay + 1} · ${CurrencyFormatter.formatCents(cents, currencyCode)}",
+                        text = "${if (isFuture) "Proj. " else ""}Day ${activeDay + 1} · ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(cents, currencyCode))}",
                         style = TabularAmountStyle.copy(
                             fontSize = 11.5.sp,
                             fontWeight = FontWeight.Bold,
@@ -805,7 +807,7 @@ fun HeroBudgetGaugeRing(
     val ringColors = if (isOverBudget) {
         listOf(Color(0xFFF97316), Color(0xFFEF4444), Color(0xFFF97316))
     } else {
-        listOf(Color(0xFF22C55E), Color(0xFF84CC16), Color(0xFFEAB308), Color(0xFF22C55E))
+        extraColors.heroGaugeGradient
     }
 
     Box(
@@ -1088,14 +1090,15 @@ fun SavingsProjectionChart(
             }
         }
 
+        val isPrivacyMasked = LocalPrivacyMask.current
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            LegendDot(color = primaryColor, label = "Spent ${CurrencyFormatter.formatCompactCents(projection.spentToDateCents, currencyCode)}")
-            LegendDot(color = projectedColor, label = "Proj. ${CurrencyFormatter.formatCompactCents(projection.projectedMonthEndSpendCents, currencyCode)}")
-            LegendDot(color = budgetLineColor, label = "Limit ${CurrencyFormatter.formatCompactCents(projection.monthlyBudgetCents, currencyCode)}")
+            LegendDot(color = primaryColor, label = "Spent ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCompactCents(projection.spentToDateCents, currencyCode))}")
+            LegendDot(color = projectedColor, label = "Proj. ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCompactCents(projection.projectedMonthEndSpendCents, currencyCode))}")
+            LegendDot(color = budgetLineColor, label = "Limit ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCompactCents(projection.monthlyBudgetCents, currencyCode))}")
         }
     }
 }
@@ -1210,6 +1213,7 @@ fun SpendingTrendBarChart(
 
         val focused = buckets.getOrNull(selectedIdx) ?: buckets.maxByOrNull { it.amountCents }
         if (focused != null) {
+            val isPrivacyMasked = LocalPrivacyMask.current
             Surface(
                 shape = RoundedCornerShape(50),
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1217,7 +1221,7 @@ fun SpendingTrendBarChart(
                 modifier = Modifier.padding(top = 2.dp)
             ) {
                 Text(
-                    text = "${focused.label}: ${CurrencyFormatter.formatCents(focused.amountCents, currencyCode)}",
+                    text = "${focused.label}: ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(focused.amountCents, currencyCode))}",
                     style = TabularAmountStyle.copy(
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,

@@ -56,6 +56,7 @@ import com.example.data.model.SpendingCategory
 import com.example.data.model.SpendingTransaction
 import com.example.data.model.Trip
 import com.example.ui.components.icon
+import com.example.ui.components.rememberLedgerHaptics
 import kotlin.math.roundToLong
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -88,6 +89,7 @@ fun ManualEntrySheet(
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val haptics = rememberLedgerHaptics()
     val initialAmountStr = remember(editingTransaction) {
         editingTransaction?.let {
             String.format(java.util.Locale.US, "%.2f", it.amountCents / 100.0)
@@ -161,6 +163,7 @@ fun ManualEntrySheet(
                     } else {
                         IconButton(
                             onClick = {
+                                haptics.tick()
                                 onDelete(editingTransaction.id)
                                 onDismiss()
                             },
@@ -424,6 +427,7 @@ fun ManualEntrySheet(
                         cleanMerchant.isEmpty() -> validationError = "Please enter a store or merchant name."
                         cents <= 0L -> validationError = "Please enter an amount greater than zero."
                         else -> {
+                            haptics.confirm()
                             onSave(
                                 editingTransaction?.id,
                                 cleanMerchant,

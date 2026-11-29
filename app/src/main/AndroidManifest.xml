@@ -27,6 +27,19 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".notifications.QuickEditNotificationActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:taskAffinity=""
+            android:theme="@style/Theme.SageLedger.FloatingDialog"
+            android:windowSoftInputMode="adjustResize" />
+
+        <receiver
+            android:name=".notifications.NotificationActionReceiver"
+            android:exported="false" />
+
         <service
             android:name=".notifications.TransactionNotificationListenerService"
             android:exported="true"

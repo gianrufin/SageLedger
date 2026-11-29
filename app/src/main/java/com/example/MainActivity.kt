@@ -3,8 +3,10 @@ package com.example
 import android.content.Intent
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -84,8 +86,10 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
+import com.example.core.CsvExporter
 import com.example.core.configureAppCheck
 import com.example.data.categorization.MerchantCategorizer
+import com.example.data.model.AccentThemePalette
 import com.example.data.model.SpendingTransaction
 import com.example.data.model.ThemeModePreference
 import com.example.data.model.Trip
@@ -149,13 +153,23 @@ class MainActivity : ComponentActivity() {
             val themeMode by preferencesStore.themeModeFlow.collectAsStateWithLifecycle(
                 initialValue = ThemeModePreference.SYSTEM
             )
+            val accentPalette by preferencesStore.accentPaletteFlow.collectAsStateWithLifecycle(
+                initialValue = AccentThemePalette.SAGE_EMERALD
+            )
+            val privacyMasked by preferencesStore.privacyMaskFlow.collectAsStateWithLifecycle(
+                initialValue = false
+            )
             val isDark = when (themeMode) {
                 ThemeModePreference.SYSTEM -> isSystemInDarkTheme()
                 ThemeModePreference.LIGHT -> false
                 ThemeModePreference.DARK -> true
             }
 
-            SageLedgerTheme(darkTheme = isDark) {
+            SageLedgerTheme(
+                darkTheme = isDark,
+                accentPalette = accentPalette,
+                privacyMasked = privacyMasked
+            ) {
                 SageLedgerRoot(
                     preferencesStore = preferencesStore,
                     deepLinkTransactionId = deepLinkTransactionId,
@@ -315,6 +329,8 @@ private fun AuthenticatedLedgerShell(
     val selectedPeriod by viewModel.selectedPeriod.collectAsStateWithLifecycle()
     val reportTripFilter by viewModel.reportTripFilter.collectAsStateWithLifecycle()
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
+    val accentPalette by viewModel.accentPalette.collectAsStateWithLifecycle()
+    val privacyMasked by viewModel.privacyMaskEnabled.collectAsStateWithLifecycle()
     val githubUpdateNotice by viewModel.githubUpdateNotice.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
 
@@ -324,6 +340,23 @@ private fun AuthenticatedLedgerShell(
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
             viewModel.dismissStatusMessage()
+        }
+    }
+
+    var pendingCsvContent by remember { mutableStateOf<String?>(null) }
+    val csvExportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("text/csv")
+    ) { uri ->
+        val content = pendingCsvContent
+        pendingCsvContent = null
+        if (uri != null && content != null) {
+            scope.launch {
+                CsvExporter.writeCsvToUri(context, uri, content)
+                    .onSuccess { viewModel.showTransientMessage("CSV exported successfully.") }
+                    .onFailure { err ->
+                        viewModel.showTransientMessage(err.localizedMessage ?: "Could not export CSV.")
+                    }
+            }
         }
     }
 
@@ -489,6 +522,7 @@ private fun AuthenticatedLedgerShell(
                                     showManualEntrySheet = true
                                 },
                                 onConfirmTransaction = { tx -> viewModel.confirmTransaction(tx) },
+                                onConfirmAllAlerts = { pending -> viewModel.confirmAllPendingTransactions(pending) },
                                 onManualEntryClick = openNewExpense,
                                 onDismissUpdate = { perm -> viewModel.dismissUpdateNotice(perm) },
                                 userInitial = userInitial,
@@ -496,6 +530,8 @@ private fun AuthenticatedLedgerShell(
                                 userEmail = userEmail,
                                 themeMode = themeMode,
                                 onSetThemeMode = { viewModel.setThemeMode(it) },
+                                privacyMasked = privacyMasked,
+                                onTogglePrivacyMask = { viewModel.togglePrivacyMask() },
                                 onSignOut = {
                                     performSignOut(
                                         credentialManager = credentialManager,
@@ -525,7 +561,13 @@ private fun AuthenticatedLedgerShell(
                                 reportTripFilter = reportTripFilter,
                                 onSelectTripFilter = { viewModel.selectReportTripFilter(it) },
                                 onSelectPeriod = { viewModel.selectPeriod(it) },
-                                onSelectCustomRange = { s, e -> viewModel.setCustomDateRange(s, e) }
+                                onSelectCustomRange = { s, e -> viewModel.setCustomDateRange(s, e) },
+                                onExportCsv = { report ->
+                                    pendingCsvContent = CsvExporter.buildReportCsv(report, trips, currencyCode)
+                                    csvExportLauncher.launch(
+                                        CsvExporter.suggestReportFileName(report.periodLabel, reportTripFilter)
+                                    )
+                                }
                             )
                         }
 
@@ -535,9 +577,6 @@ private fun AuthenticatedLedgerShell(
                                 onSaveCategoryBudget = { cat, limit ->
                                     viewModel.saveCategoryBudget(cat, limit)
                                 },
-                                onQuickAddPreset = { preset -> viewModel.quickAddPreset(preset, activeTripId) },
-                                onDeletePreset = { viewModel.deleteRecurringPreset(it) },
-                                onAddPresetClicked = { showAddPresetDialog = true },
                                 onOpenSettings = { navigateToTab(ROUTE_SETTINGS) },
                                 onCreateTrip = {
                                     editingTrip = null
@@ -553,14 +592,13 @@ private fun AuthenticatedLedgerShell(
                                 state = dashboardState,
                                 themeMode = themeMode,
                                 onSetThemeMode = { viewModel.setThemeMode(it) },
+                                accentPalette = accentPalette,
+                                onSetAccentPalette = { viewModel.setAccentPalette(it) },
+                                privacyMasked = privacyMasked,
+                                onSetPrivacyMask = { viewModel.setPrivacyMask(it) },
                                 onSaveFinanceSettings = { inc, bud, curr, repo ->
                                     viewModel.saveFinanceSettings(inc, bud, curr, repo)
                                 },
-                                onSaveCategoryBudget = { cat, limit ->
-                                    viewModel.saveCategoryBudget(cat, limit)
-                                },
-                                onDeletePreset = { viewModel.deleteRecurringPreset(it) },
-                                onAddPresetClicked = { showAddPresetDialog = true },
                                 onSaveMerchantRule = { kw, cat -> viewModel.saveMerchantRule(kw, cat) },
                                 onDeleteMerchantRule = { viewModel.deleteMerchantRule(it) },
                                 onCheckGitHubUpdate = { repo ->
@@ -624,6 +662,10 @@ private fun AuthenticatedLedgerShell(
                     transactionIds = ids,
                     tripId = if (assignToTrip) selectedTripSummary.trip.id else null
                 )
+            },
+            onExportCsv = { summary ->
+                pendingCsvContent = CsvExporter.buildTripCsv(summary, currencyCode)
+                csvExportLauncher.launch(CsvExporter.suggestTripFileName(summary.trip.name))
             },
             onDismiss = { selectedTripDetailId = null }
         )

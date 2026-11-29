@@ -1,8 +1,10 @@
 package com.example
 
+import com.example.core.CsvExporter
 import com.example.core.LedgerAnalytics
 import com.example.data.categorization.MerchantCategorizer
 import com.example.data.categorization.PurchaseNotificationParser
+import com.example.data.model.AccentThemePalette
 import com.example.data.model.MerchantRule
 import com.example.data.model.PaymentSource
 import com.example.data.model.ReportPeriod
@@ -314,5 +316,46 @@ class LedgerLogicUnitTest {
         assertEquals(200_000L, specificTripReport.totalSpentCents)
         assertEquals("JPY", specificTripReport.currencyCode)
         assertFalse(specificTripReport.includesConvertedTrips)
+    }
+
+    @Test
+    fun csvExporterEscapesCommasNeutralizesFormulasAndConvertsTrips() {
+        val trip = Trip(
+            id = "trip_1",
+            name = "Tokyo, Japan",
+            currencyCode = "JPY",
+            exchangeRateToHome = 0.38
+        )
+        val transactions = listOf(
+            SpendingTransaction(
+                id = "t1",
+                merchant = "=SUM(A1:A2)",
+                amountCents = 100_000L,
+                category = SpendingCategory.FOOD.name,
+                paymentSource = PaymentSource.GOOGLE_PAY.name,
+                tripId = "trip_1",
+                occurredAtMillis = 1_794_484_800_000L,
+                needsReview = true,
+                note = "Ramen, extra egg"
+            )
+        )
+        val csv = CsvExporter.buildTransactionsCsv(
+            transactions = transactions,
+            tripMap = mapOf(trip.id to trip),
+            homeCurrencyCode = "PHP"
+        )
+        assertTrue(csv.contains("Date,Time,Merchant,Category,Payment Source,Amount,Currency,Home Amount,Home Currency,Trip,Status,Notes"))
+        assertTrue(csv.contains("'=SUM(A1:A2)"))
+        assertTrue(csv.contains("\"Tokyo, Japan\""))
+        assertTrue(csv.contains("\"Ramen, extra egg\""))
+        assertTrue(csv.contains(",JPY,380.00,PHP,"))
+        assertTrue(csv.contains(",Pending Review,"))
+    }
+
+    @Test
+    fun accentThemePaletteResolvesAndFallsBackGracefully() {
+        assertEquals(AccentThemePalette.OCEAN_COBALT, AccentThemePalette.fromRaw("OCEAN_COBALT"))
+        assertEquals(AccentThemePalette.SAGE_EMERALD, AccentThemePalette.fromRaw("UNKNOWN_PALETTE"))
+        assertEquals(AccentThemePalette.SAGE_EMERALD, AccentThemePalette.fromRaw(null))
     }
 }

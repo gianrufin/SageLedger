@@ -20,6 +20,11 @@ object SpendingAlertNotifier {
 
     const val CHANNEL_ID = "spending_alerts"
     const val EXTRA_TRANSACTION_ID = "extra_review_transaction_id"
+    const val EXTRA_NOTIFICATION_ID = "extra_review_notification_id"
+    const val EXTRA_MERCHANT_NAME = "extra_review_merchant_name"
+
+    const val ACTION_CONFIRM_ALERT = "com.example.notifications.ACTION_CONFIRM_ALERT"
+    const val ACTION_DELETE_ALERT = "com.example.notifications.ACTION_DELETE_ALERT"
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -50,6 +55,12 @@ object SpendingAlertNotifier {
         }
     }
 
+    fun cancelNotification(context: Context, transactionId: String, notificationId: Int = transactionId.hashCode()) {
+        runCatching {
+            NotificationManagerCompat.from(context).cancel(notificationId)
+        }
+    }
+
     fun showPurchaseCapturedAlert(
         context: Context,
         transactionId: String,
@@ -62,31 +73,76 @@ object SpendingAlertNotifier {
         ensureChannel(context)
 
         val formattedAmount = CurrencyFormatter.formatCents(amountCents, currencyCode)
-        val openIntent = Intent(context, MainActivity::class.java).apply {
+        val notificationId = transactionId.hashCode()
+        val baseReq = notificationId * 31
+
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_TRANSACTION_ID, transactionId)
         }
-        val pendingIntent = PendingIntent.getActivity(
+        val contentPendingIntent = PendingIntent.getActivity(
             context,
-            transactionId.hashCode(),
-            openIntent,
+            baseReq + 1,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val confirmIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_CONFIRM_ALERT
+            putExtra(EXTRA_TRANSACTION_ID, transactionId)
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(EXTRA_MERCHANT_NAME, merchant)
+        }
+        val confirmPendingIntent = PendingIntent.getBroadcast(
+            context,
+            baseReq + 2,
+            confirmIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val quickEditIntent = Intent(context, QuickEditNotificationActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                Intent.FLAG_ACTIVITY_EXCLUDE_FROM_RECENTS
+            putExtra(EXTRA_TRANSACTION_ID, transactionId)
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+        }
+        val quickEditPendingIntent = PendingIntent.getActivity(
+            context,
+            baseReq + 3,
+            quickEditIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val deleteIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_DELETE_ALERT
+            putExtra(EXTRA_TRANSACTION_ID, transactionId)
+            putExtra(EXTRA_NOTIFICATION_ID, notificationId)
+            putExtra(EXTRA_MERCHANT_NAME, merchant)
+        }
+        val deletePendingIntent = PendingIntent.getBroadcast(
+            context,
+            baseReq + 4,
+            deleteIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_ledger)
-            .setContentTitle("Made a purchase from $merchant?")
-            .setContentText("$formattedAmount added to ${category.displayName}. Tap to review.")
+            .setContentTitle("Purchase from $merchant · $formattedAmount")
+            .setContentText("Recorded under ${category.displayName}. Confirm, Quick Edit, or Delete below.")
             .setStyle(
                 NotificationCompat.BigTextStyle().bigText(
-                    "$formattedAmount was automatically recorded under ${category.displayName} and added to your monthly budget overview. Tap to confirm or change category."
+                    "$formattedAmount recorded under ${category.displayName}. Use Confirm, Quick Edit, or Delete without opening the app — or tap to review in SageLedger."
                 )
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setAutoCancel(true)
-            .setContentIntent(pendingIntent)
-            .addAction(R.drawable.ic_stat_ledger, "Review", pendingIntent)
+            .setContentIntent(contentPendingIntent)
+            .addAction(0, "Confirm", confirmPendingIntent)
+            .addAction(0, "Quick Edit", quickEditPendingIntent)
+            .addAction(0, "Delete", deletePendingIntent)
             .build()
 
         try {
@@ -96,7 +152,7 @@ object SpendingAlertNotifier {
                     Manifest.permission.POST_NOTIFICATIONS
                 ) == PackageManager.PERMISSION_GRANTED
             ) {
-                NotificationManagerCompat.from(context).notify(transactionId.hashCode(), notification)
+                NotificationManagerCompat.from(context).notify(notificationId, notification)
             }
         } catch (_: SecurityException) {
             // Permission may be revoked concurrently by the user.

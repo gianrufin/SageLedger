@@ -437,7 +437,8 @@ object LedgerAnalytics {
             topMerchants = topMerchants,
             paymentSources = paymentSources,
             currencyCode = effectiveCurrencyCode,
-            includesConvertedTrips = includesConvertedTrips
+            includesConvertedTrips = includesConvertedTrips,
+            filteredTransactions = scopeFiltered
         )
     }
 

@@ -21,7 +21,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircleOutline
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FlightTakeoff
 import androidx.compose.material.icons.rounded.Info
@@ -57,7 +56,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.CurrencyFormatter
-import com.example.data.model.RecurringPreset
 import com.example.data.model.SpendingCategory
 import com.example.data.model.TripSummary
 import com.example.ui.components.CircularPercentRing
@@ -66,8 +64,11 @@ import com.example.ui.components.HatchedGoalProgressBar
 import com.example.ui.components.SavingsProjectionChart
 import com.example.ui.components.SplitCurrencyText
 import com.example.ui.components.icon
+import com.example.ui.components.maskedAmount
+import com.example.ui.components.rememberLedgerHaptics
 import com.example.ui.components.springPressScale
 import com.example.ui.theme.LocalLedgerExtraColors
+import com.example.ui.theme.LocalPrivacyMask
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.TabularAmountStyle
 import com.example.ui.viewmodel.DashboardSnapshot
@@ -79,9 +80,6 @@ import kotlin.math.roundToLong
 fun PlanScreen(
     state: UiState<DashboardSnapshot>,
     onSaveCategoryBudget: (SpendingCategory, Long) -> Unit,
-    onQuickAddPreset: (RecurringPreset) -> Unit,
-    onDeletePreset: (String) -> Unit,
-    onAddPresetClicked: () -> Unit,
     onOpenSettings: () -> Unit,
     onCreateTrip: () -> Unit = {},
     onSelectTrip: (TripSummary) -> Unit = {},
@@ -89,6 +87,8 @@ fun PlanScreen(
     modifier: Modifier = Modifier
 ) {
     val extraColors = LocalLedgerExtraColors.current
+    val isPrivacyMasked = LocalPrivacyMask.current
+    val haptics = rememberLedgerHaptics()
     val snapshot = (state as? UiState.Success)?.data
     var editingBudgetCategory by remember { mutableStateOf<SpendingCategory?>(null) }
 
@@ -116,6 +116,7 @@ fun PlanScreen(
             confirmButton = {
                 Button(
                     onClick = {
+                        haptics.confirm()
                         val cents = ((limitText.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
                         onSaveCategoryBudget(cat, cents)
                         editingBudgetCategory = null
@@ -215,17 +216,18 @@ fun PlanScreen(
                                     }
                                 }
                                 Surface(
-                                    onClick = onAddPresetClicked,
+                                    onClick = onCreateTrip,
                                     shape = RoundedCornerShape(14.dp),
                                     color = MaterialTheme.colorScheme.primary,
                                     modifier = Modifier
                                         .size(44.dp)
                                         .springPressScale()
+                                        .testTag("plan_header_add_trip_button")
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = Icons.Rounded.Add,
-                                            contentDescription = "Add recurring shortcut",
+                                            contentDescription = "Create new trip",
                                             tint = MaterialTheme.colorScheme.onPrimary,
                                             modifier = Modifier.size(21.dp)
                                         )
@@ -277,7 +279,7 @@ fun PlanScreen(
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = "Day ${proj.currentDayOfMonth} of ${proj.daysInMonth} • Income ${CurrencyFormatter.formatCompactCents(proj.monthlyIncomeCents, currency)}",
+                                            text = "Day ${proj.currentDayOfMonth} of ${proj.daysInMonth} • Income ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCompactCents(proj.monthlyIncomeCents, currency))}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -303,7 +305,7 @@ fun PlanScreen(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "of ${CurrencyFormatter.formatCents(proj.monthlyBudgetCents, currency)}",
+                                        text = "of ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(proj.monthlyBudgetCents, currency))}",
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.padding(bottom = 3.dp)
@@ -326,9 +328,9 @@ fun PlanScreen(
                                     )
                                     Text(
                                         text = if (remainingCents >= 0L) {
-                                            "${CurrencyFormatter.formatCents(remainingCents, currency)} left"
+                                            "${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(remainingCents, currency))} left"
                                         } else {
-                                            "${CurrencyFormatter.formatCents(-remainingCents, currency)} over"
+                                            "${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(-remainingCents, currency))} over"
                                         },
                                         style = TabularAmountStyle.copy(
                                             fontSize = 12.sp,
@@ -357,12 +359,12 @@ fun PlanScreen(
                                         )
                                         val msg = if (proj.projectedSavingsCents >= 0L) {
                                             if (isOnTrack) {
-                                                "On track for ${CurrencyFormatter.formatCents(proj.projectedSavingsCents, currency, showPlusSign = true)} savings this month."
+                                                "On track for ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(proj.projectedSavingsCents, currency, showPlusSign = true))} savings this month."
                                             } else {
-                                                "Spend pace exceeds budget, still +${CurrencyFormatter.formatCents(proj.projectedSavingsCents, currency)} vs income."
+                                                "Spend pace exceeds budget, still +${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(proj.projectedSavingsCents, currency))} vs income."
                                             }
                                         } else {
-                                            "Projected ${CurrencyFormatter.formatCents(-proj.projectedSavingsCents, currency)} above monthly income pace."
+                                            "Projected ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(-proj.projectedSavingsCents, currency))} above monthly income pace."
                                         }
                                         Text(
                                             text = msg,
@@ -458,6 +460,7 @@ fun PlanScreen(
                                 homeCurrencyCode = currency,
                                 onClick = { onSelectTrip(summary) },
                                 onToggleActive = {
+                                    haptics.tick()
                                     onToggleActiveTrip(if (summary.isActive) null else summary.trip.id)
                                 }
                             )
@@ -535,7 +538,7 @@ fun PlanScreen(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = "${CurrencyFormatter.formatCents(spent, currency)} of ${CurrencyFormatter.formatCents(limit, currency)}",
+                                            text = "${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(spent, currency))} of ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(limit, currency))}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -554,114 +557,6 @@ fun PlanScreen(
                                         color = extraColors.hairlineBorder,
                                         modifier = Modifier.padding(start = 68.dp, end = 16.dp)
                                     )
-                                }
-                            }
-                        }
-                    }
-
-                    item(key = "presets_header") {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "QUICK-ADD SHORTCUTS",
-                                style = MonoCodeStyle.copy(fontSize = 11.sp, letterSpacing = 0.7.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            TextButton(onClick = onAddPresetClicked) {
-                                Text("Add shortcut")
-                            }
-                        }
-                    }
-
-                    if (data.recurringPresets.isEmpty()) {
-                        item(key = "empty_presets") {
-                            CrispCard(
-                                shape = RoundedCornerShape(18.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Save daily coffee or commute presets for 1-tap logging.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    OutlinedButton(onClick = onAddPresetClicked) {
-                                        Text("Create")
-                                    }
-                                }
-                            }
-                        }
-                    } else {
-                        item(key = "unified_presets_sheet") {
-                            CrispCard(
-                                shape = RoundedCornerShape(22.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(22.dp))
-                            ) {
-                                data.recurringPresets.forEachIndexed { idx, preset ->
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable { onQuickAddPreset(preset) }
-                                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                    ) {
-                                        Surface(
-                                            shape = RoundedCornerShape(10.dp),
-                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                            border = BorderStroke(0.8.dp, extraColors.hairlineBorder),
-                                            modifier = Modifier.size(38.dp)
-                                        ) {
-                                            Box(contentAlignment = Alignment.Center) {
-                                                Icon(
-                                                    imageVector = preset.categoryEnum.icon(),
-                                                    contentDescription = preset.categoryEnum.displayName,
-                                                    tint = preset.categoryEnum.chartColor,
-                                                    modifier = Modifier.size(19.dp)
-                                                )
-                                            }
-                                        }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = preset.label,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = "${preset.merchant} · ${CurrencyFormatter.formatCents(preset.amountCents, currency)}",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                        IconButton(onClick = { onDeletePreset(preset.id) }) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.DeleteOutline,
-                                                contentDescription = "Delete preset",
-                                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
-                                    }
-                                    if (idx < data.recurringPresets.lastIndex) {
-                                        HorizontalDivider(
-                                            thickness = 0.75.dp,
-                                            color = extraColors.hairlineBorder,
-                                            modifier = Modifier.padding(start = 66.dp, end = 16.dp)
-                                        )
-                                    }
                                 }
                             }
                         }

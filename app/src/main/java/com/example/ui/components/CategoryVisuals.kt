@@ -78,6 +78,7 @@ import com.example.data.model.SpendingCategory
 import com.example.data.model.SpendingTransaction
 import com.example.ui.theme.BentoEyebrowStyle
 import com.example.ui.theme.LocalLedgerExtraColors
+import com.example.ui.theme.LocalPrivacyMask
 import com.example.ui.theme.TabularAmountStyle
 
 fun SpendingCategory.icon(): ImageVector = when (this) {
@@ -138,6 +139,17 @@ fun SplitCurrencyText(
     showPlusSign: Boolean = false,
     prefix: String = ""
 ) {
+    val isPrivacyMasked = LocalPrivacyMask.current
+    if (isPrivacyMasked) {
+        Text(
+            text = MASKED_AMOUNT_TEXT,
+            style = style.copy(color = color, fontWeight = FontWeight.ExtraBold),
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = modifier
+        )
+        return
+    }
     val formatted = remember(amountCents, currencyCode, showPlusSign, prefix) {
         prefix + CurrencyFormatter.formatCents(amountCents, currencyCode, showPlusSign = showPlusSign)
     }
@@ -414,8 +426,12 @@ private fun LedgerRowContent(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
+            val isPrivacyMasked = LocalPrivacyMask.current
             Text(
-                text = "-${CurrencyFormatter.formatCents(transaction.amountCents, currencyCode)}",
+                text = maskedAmount(
+                    isPrivacyMasked,
+                    "-${CurrencyFormatter.formatCents(transaction.amountCents, currencyCode)}"
+                ),
                 style = TabularAmountStyle.copy(
                     fontSize = 15.5.sp,
                     fontWeight = FontWeight.Bold,

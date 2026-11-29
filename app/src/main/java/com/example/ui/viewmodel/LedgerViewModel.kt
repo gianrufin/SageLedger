@@ -6,6 +6,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.core.LedgerAnalytics
 import com.example.data.categorization.MerchantCategorizer
 import com.example.data.categorization.PurchaseNotificationParser
+import com.example.data.model.AccentThemePalette
 import com.example.data.model.CategoryBudget
 import com.example.data.model.GitHubReleaseNotice
 import com.example.data.model.MerchantRule
@@ -111,6 +112,20 @@ class LedgerViewModel(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
             initialValue = ThemeModePreference.SYSTEM
+        )
+
+    val accentPalette: StateFlow<AccentThemePalette> = preferencesStore.accentPaletteFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = AccentThemePalette.SAGE_EMERALD
+        )
+
+    val privacyMaskEnabled: StateFlow<Boolean> = preferencesStore.privacyMaskFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = false
         )
 
     private val transactionsFlow = repository.observeTransactions(currentUserId)
@@ -309,6 +324,27 @@ class LedgerViewModel(
         }
     }
 
+    fun setAccentPalette(palette: AccentThemePalette) {
+        viewModelScope.launch {
+            preferencesStore.setAccentPalette(palette)
+        }
+    }
+
+    fun setPrivacyMask(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesStore.setPrivacyMaskEnabled(enabled)
+        }
+    }
+
+    fun togglePrivacyMask() {
+        val next = !privacyMaskEnabled.value
+        setPrivacyMask(next)
+    }
+
+    fun showTransientMessage(message: String) {
+        _statusMessage.value = message
+    }
+
     fun dismissStatusMessage() {
         _statusMessage.value = null
     }
@@ -492,6 +528,22 @@ class LedgerViewModel(
             }.onFailure { err ->
                 _statusMessage.value = err.localizedMessage ?: "Failed to confirm purchase."
             }
+        }
+    }
+
+    fun confirmAllPendingTransactions(pendingAlerts: List<SpendingTransaction>) {
+        val ids = pendingAlerts.filter { it.needsReview && it.id.isNotBlank() }.map { it.id }
+        if (ids.isEmpty()) return
+        viewModelScope.launch {
+            repository.confirmTransactionsBatch(currentUserId, ids)
+                .onSuccess { count ->
+                    if (count > 0) {
+                        _statusMessage.value = "Confirmed $count alert${if (count == 1) "" else "s"}"
+                    }
+                }
+                .onFailure { err ->
+                    _statusMessage.value = err.localizedMessage ?: "Failed to confirm alerts."
+                }
         }
     }
 

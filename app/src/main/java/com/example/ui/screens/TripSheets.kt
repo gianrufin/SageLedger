@@ -66,8 +66,10 @@ import com.example.data.model.Trip
 import com.example.data.model.TripSummary
 import com.example.ui.components.CrispCard
 import com.example.ui.components.SplitCurrencyText
+import com.example.ui.components.maskedAmount
 import com.example.ui.components.springPressScale
 import com.example.ui.theme.LocalLedgerExtraColors
+import com.example.ui.theme.LocalPrivacyMask
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.TabularAmountStyle
 import java.util.Locale
@@ -84,6 +86,7 @@ fun ActiveTripBannerCard(
     modifier: Modifier = Modifier
 ) {
     val extraColors = LocalLedgerExtraColors.current
+    val isPrivacyMasked = LocalPrivacyMask.current
     val trip = summary.trip
     val tripCurrency = trip.currencyCode
     val isForeign = !tripCurrency.equals(homeCurrencyCode, ignoreCase = true)
@@ -190,7 +193,7 @@ fun ActiveTripBannerCard(
                         )
                     }
                     Text(
-                        text = "${LedgerAnalytics.formatTripDateRange(trip.startDateMillis, trip.endDateMillis)} · ${summary.transactions.size} items · ${CurrencyFormatter.formatCompactCents(summary.dailyBurnCents, tripCurrency)}/day",
+                        text = "${LedgerAnalytics.formatTripDateRange(trip.startDateMillis, trip.endDateMillis)} · ${summary.transactions.size} items · ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCompactCents(summary.dailyBurnCents, tripCurrency))}/day",
                         style = MaterialTheme.typography.bodySmall,
                         color = extraColors.heroCardMuted,
                         maxLines = 1,
@@ -207,7 +210,7 @@ fun ActiveTripBannerCard(
                     )
                     if (isForeign) {
                         Text(
-                            text = "≈ ${CurrencyFormatter.formatCompactCents(summary.homeEquivalentSpentCents, homeCurrencyCode)}",
+                            text = "≈ ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCompactCents(summary.homeEquivalentSpentCents, homeCurrencyCode))}",
                             style = MaterialTheme.typography.labelSmall,
                             color = extraColors.heroCardMuted
                         )
@@ -231,16 +234,16 @@ fun ActiveTripBannerCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Cap ${CurrencyFormatter.formatCents(trip.budgetCents, tripCurrency)}",
+                            text = "Cap ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(trip.budgetCents, tripCurrency))}",
                             style = MaterialTheme.typography.labelSmall,
                             color = extraColors.heroCardMuted
                         )
                         val diff = trip.budgetCents - summary.totalSpentCents
                         Text(
                             text = if (diff >= 0L) {
-                                "${CurrencyFormatter.formatCents(diff, tripCurrency)} left"
+                                "${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(diff, tripCurrency))} left"
                             } else {
-                                "${CurrencyFormatter.formatCents(-diff, tripCurrency)} over"
+                                "${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(-diff, tripCurrency))} over"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = if (diff >= 0L) Color(0xFF86EFAC) else Color(0xFFFCA5A5)
@@ -327,6 +330,7 @@ fun TripSummaryCard(
     modifier: Modifier = Modifier
 ) {
     val extraColors = LocalLedgerExtraColors.current
+    val isPrivacyMasked = LocalPrivacyMask.current
     val trip = summary.trip
     val tripCurrency = trip.currencyCode
     val isForeign = !tripCurrency.equals(homeCurrencyCode, ignoreCase = true)
@@ -456,14 +460,14 @@ fun TripSummaryCard(
                     )
                     if (isForeign) {
                         Text(
-                            text = "≈ ${CurrencyFormatter.formatCents(summary.homeEquivalentSpentCents, homeCurrencyCode)}",
+                            text = "≈ ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(summary.homeEquivalentSpentCents, homeCurrencyCode))}",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
                 Text(
-                    text = "${CurrencyFormatter.formatCompactCents(summary.dailyBurnCents, tripCurrency)}/day · ${summary.daysElapsed}d",
+                    text = "${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCompactCents(summary.dailyBurnCents, tripCurrency))}/day · ${summary.daysElapsed}d",
                     style = MonoCodeStyle.copy(fontSize = 11.sp),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -485,16 +489,16 @@ fun TripSummaryCard(
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "${(ratio * 100f).roundToInt()}% of ${CurrencyFormatter.formatCompactCents(trip.budgetCents, tripCurrency)} cap",
+                            text = "${(ratio * 100f).roundToInt()}% of ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCompactCents(trip.budgetCents, tripCurrency))} cap",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         val diff = trip.budgetCents - summary.totalSpentCents
                         Text(
                             text = if (diff >= 0L) {
-                                "${CurrencyFormatter.formatCents(diff, tripCurrency)} left"
+                                "${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(diff, tripCurrency))} left"
                             } else {
-                                "${CurrencyFormatter.formatCents(-diff, tripCurrency)} over"
+                                "${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(-diff, tripCurrency))} over"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = if (diff >= 0L) extraColors.positiveGreen else extraColors.expenseCoral

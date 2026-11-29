@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FlightTakeoff
 import androidx.compose.material.icons.rounded.Link
@@ -72,7 +73,10 @@ import com.example.ui.components.CrispCard
 import com.example.ui.components.LedgerTransactionRow
 import com.example.ui.components.SplitCurrencyText
 import com.example.ui.components.icon
+import com.example.ui.components.maskedAmount
+import com.example.ui.components.rememberLedgerHaptics
 import com.example.ui.theme.LocalLedgerExtraColors
+import com.example.ui.theme.LocalPrivacyMask
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.TabularAmountStyle
 import java.util.Locale
@@ -92,10 +96,13 @@ fun TripDetailSheet(
     onTransactionClick: (SpendingTransaction) -> Unit,
     onConfirmTransaction: (SpendingTransaction) -> Unit,
     onBulkAssign: (selectedIds: List<String>, assignToTrip: Boolean) -> Unit,
+    onExportCsv: (TripSummary) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extraColors = LocalLedgerExtraColors.current
+    val isPrivacyMasked = LocalPrivacyMask.current
+    val haptics = rememberLedgerHaptics()
     val trip = summary.trip
     val tripCurrency = trip.currencyCode
     val isForeign = !tripCurrency.equals(homeCurrencyCode, ignoreCase = true)
@@ -143,10 +150,12 @@ fun TripDetailSheet(
             allTrips = allTrips,
             homeCurrencyCode = homeCurrencyCode,
             onAssign = { ids ->
+                haptics.confirm()
                 onBulkAssign(ids, true)
                 showBulkAssignDialog = false
             },
             onDetach = { ids ->
+                haptics.tick()
                 onBulkAssign(ids, false)
                 showBulkAssignDialog = false
             },
@@ -188,6 +197,19 @@ fun TripDetailSheet(
                         )
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = {
+                                haptics.tick()
+                                onExportCsv(summary)
+                            },
+                            modifier = Modifier.testTag("trip_detail_export_csv_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Download,
+                                contentDescription = "Export trip CSV",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
                         IconButton(
                             onClick = onEditTrip,
                             modifier = Modifier.testTag("trip_detail_edit_button")
@@ -242,7 +264,7 @@ fun TripDetailSheet(
                                 )
                                 if (isForeign) {
                                     Text(
-                                        text = "≈ ${CurrencyFormatter.formatCents(summary.homeEquivalentSpentCents, homeCurrencyCode)} (1 $tripCurrency = ${trip.exchangeRateToHome} $homeCurrencyCode)",
+                                        text = "≈ ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(summary.homeEquivalentSpentCents, homeCurrencyCode))} (1 $tripCurrency = ${trip.exchangeRateToHome} $homeCurrencyCode)",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = extraColors.heroCardMuted
                                     )
@@ -250,7 +272,10 @@ fun TripDetailSheet(
                             }
 
                             Surface(
-                                onClick = { onSetActive(!summary.isActive) },
+                                onClick = {
+                                    haptics.tick()
+                                    onSetActive(!summary.isActive)
+                                },
                                 shape = RoundedCornerShape(50),
                                 color = if (summary.isActive) extraColors.positiveGreen else extraColors.heroCardChipBg,
                                 modifier = Modifier
@@ -293,7 +318,7 @@ fun TripDetailSheet(
                                         color = extraColors.heroCardMuted
                                     )
                                     Text(
-                                        text = "${CurrencyFormatter.formatCents(summary.dailyBurnCents, tripCurrency)}/day",
+                                        text = "${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(summary.dailyBurnCents, tripCurrency))}/day",
                                         style = TabularAmountStyle.copy(fontSize = 15.sp, fontWeight = FontWeight.Bold),
                                         color = extraColors.heroCardInk
                                     )
@@ -339,16 +364,16 @@ fun TripDetailSheet(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = "${(budgetRatio * 100f).roundToInt()}% of ${CurrencyFormatter.formatCents(trip.budgetCents, tripCurrency)}",
+                                        text = "${(budgetRatio * 100f).roundToInt()}% of ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(trip.budgetCents, tripCurrency))}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = extraColors.heroCardMuted
                                     )
                                     val diff = trip.budgetCents - summary.totalSpentCents
                                     Text(
                                         text = if (diff >= 0L) {
-                                            "${CurrencyFormatter.formatCents(diff, tripCurrency)} remaining"
+                                            "${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(diff, tripCurrency))} remaining"
                                         } else {
-                                            "${CurrencyFormatter.formatCents(-diff, tripCurrency)} over cap"
+                                            "${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(-diff, tripCurrency))} over cap"
                                         },
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                         color = if (diff >= 0L) Color(0xFF86EFAC) else Color(0xFFFCA5A5)
@@ -616,7 +641,10 @@ fun TripDetailSheet(
                                 transaction = tx,
                                 currencyCode = tripCurrency,
                                 onClick = { onTransactionClick(tx) },
-                                onSwipeConfirm = onConfirmTransaction,
+                                onSwipeConfirm = { confirmed ->
+                                    haptics.confirm()
+                                    onConfirmTransaction(confirmed)
+                                },
                                 showBottomDivider = idx < summary.transactions.lastIndex
                             )
                         }
@@ -760,7 +788,10 @@ private fun BulkAssignTransactionsDialog(
                                     )
                                 }
                                 Text(
-                                    text = CurrencyFormatter.formatCompactCents(tx.amountCents, txCurrency),
+                                    text = maskedAmount(
+                                        LocalPrivacyMask.current,
+                                        CurrencyFormatter.formatCompactCents(tx.amountCents, txCurrency)
+                                    ),
                                     style = TabularAmountStyle.copy(fontSize = 13.sp, fontWeight = FontWeight.Bold)
                                 )
                             }

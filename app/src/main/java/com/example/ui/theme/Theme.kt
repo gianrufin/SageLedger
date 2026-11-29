@@ -11,6 +11,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import com.example.data.model.AccentThemePalette
 
 data class LedgerExtraColors(
     val isDark: Boolean,
@@ -35,68 +36,82 @@ data class LedgerExtraColors(
     val cobaltContainer: Color,
     val onCobaltContainer: Color,
     val eWalletTint: Color,
-    val amberAccent: Color
+    val amberAccent: Color,
+    val heroGaugeGradient: List<Color>,
+    val heroAccentChipInk: Color
 )
 
-private val LightExtraColors = LedgerExtraColors(
-    isDark = false,
-    contrastPillBg = AppLightButtonBg,
-    contrastPillText = Color.White,
-    hairlineBorder = AppLightHairline,
-    bentoSheenBorder = AppLightHairline,
-    iconWellBg = AppLightIconWell,
-    heroCardBg = HeroCharcoalBg,
-    heroCardChipBg = HeroCharcoalChip,
-    heroCardBorder = HeroCharcoalBorder,
-    heroCardTrack = HeroCharcoalTrack,
-    heroCardInk = HeroCharcoalInk,
-    heroCardMuted = HeroCharcoalMuted,
-    positiveGreen = EmeraldAccent,
-    positiveGreenContainer = EmeraldContainerLight,
-    onPositiveGreenContainer = EmeraldOnContainerLight,
-    expenseCoral = CoralAlertLight,
-    expenseCoralContainer = CoralContainerLight,
-    onExpenseCoralContainer = CoralOnContainerLight,
-    cobaltAccent = SkyCobaltLight,
-    cobaltContainer = SkyContainerLight,
-    onCobaltContainer = SkyOnContainerLight,
-    eWalletTint = SkyCobaltLight,
-    amberAccent = Color(0xFFD97706)
-)
+private fun buildExtraColors(darkTheme: Boolean, spec: AccentPaletteSpec): LedgerExtraColors {
+    return if (darkTheme) {
+        LedgerExtraColors(
+            isDark = true,
+            contrastPillBg = AppDarkHighest,
+            contrastPillText = AppDarkInkPrimary,
+            hairlineBorder = AppDarkHairline,
+            bentoSheenBorder = AppDarkHairline,
+            iconWellBg = AppDarkIconWell,
+            heroCardBg = HeroCharcoalBgDark,
+            heroCardChipBg = HeroCharcoalChip,
+            heroCardBorder = spec.darkPrimary.copy(alpha = 0.24f),
+            heroCardTrack = HeroCharcoalTrack,
+            heroCardInk = HeroCharcoalInk,
+            heroCardMuted = HeroCharcoalMuted,
+            positiveGreen = EmeraldVibrant,
+            positiveGreenContainer = EmeraldContainerDark,
+            onPositiveGreenContainer = EmeraldOnContainerDark,
+            expenseCoral = CoralAlertDark,
+            expenseCoralContainer = CoralContainerDark,
+            onExpenseCoralContainer = CoralOnContainerDark,
+            cobaltAccent = SkyCobaltDark,
+            cobaltContainer = SkyContainerDark,
+            onCobaltContainer = SkyOnContainerDark,
+            eWalletTint = SkyCobaltDark,
+            amberAccent = Color(0xFFF59E0B),
+            heroGaugeGradient = spec.heroGaugeGradient,
+            heroAccentChipInk = spec.heroChipHighlight
+        )
+    } else {
+        LedgerExtraColors(
+            isDark = false,
+            contrastPillBg = AppLightButtonBg,
+            contrastPillText = Color.White,
+            hairlineBorder = AppLightHairline,
+            bentoSheenBorder = AppLightHairline,
+            iconWellBg = AppLightIconWell,
+            heroCardBg = HeroCharcoalBg,
+            heroCardChipBg = HeroCharcoalChip,
+            heroCardBorder = HeroCharcoalBorder,
+            heroCardTrack = HeroCharcoalTrack,
+            heroCardInk = HeroCharcoalInk,
+            heroCardMuted = HeroCharcoalMuted,
+            positiveGreen = EmeraldAccent,
+            positiveGreenContainer = EmeraldContainerLight,
+            onPositiveGreenContainer = EmeraldOnContainerLight,
+            expenseCoral = CoralAlertLight,
+            expenseCoralContainer = CoralContainerLight,
+            onExpenseCoralContainer = CoralOnContainerLight,
+            cobaltAccent = SkyCobaltLight,
+            cobaltContainer = SkyContainerLight,
+            onCobaltContainer = SkyOnContainerLight,
+            eWalletTint = SkyCobaltLight,
+            amberAccent = Color(0xFFD97706),
+            heroGaugeGradient = spec.heroGaugeGradient,
+            heroAccentChipInk = spec.heroChipHighlight
+        )
+    }
+}
 
-private val DarkExtraColors = LedgerExtraColors(
-    isDark = true,
-    contrastPillBg = AppDarkHighest,
-    contrastPillText = AppDarkInkPrimary,
-    hairlineBorder = AppDarkHairline,
-    bentoSheenBorder = AppDarkHairline,
-    iconWellBg = AppDarkIconWell,
-    heroCardBg = HeroCharcoalBgDark,
-    heroCardChipBg = HeroCharcoalChip,
-    heroCardBorder = Color(0xFF323942),
-    heroCardTrack = HeroCharcoalTrack,
-    heroCardInk = HeroCharcoalInk,
-    heroCardMuted = HeroCharcoalMuted,
-    positiveGreen = EmeraldVibrant,
-    positiveGreenContainer = EmeraldContainerDark,
-    onPositiveGreenContainer = EmeraldOnContainerDark,
-    expenseCoral = CoralAlertDark,
-    expenseCoralContainer = CoralContainerDark,
-    onExpenseCoralContainer = CoralOnContainerDark,
-    cobaltAccent = SkyCobaltDark,
-    cobaltContainer = SkyContainerDark,
-    onCobaltContainer = SkyOnContainerDark,
-    eWalletTint = SkyCobaltDark,
-    amberAccent = Color(0xFFF59E0B)
-)
+val LocalLedgerExtraColors = staticCompositionLocalOf {
+    buildExtraColors(darkTheme = false, spec = AccentThemePalette.SAGE_EMERALD.spec())
+}
 
-val LocalLedgerExtraColors = staticCompositionLocalOf { LightExtraColors }
+val LocalPrivacyMask = staticCompositionLocalOf { false }
 
-private val SageLightColorScheme = lightColorScheme(
-    primary = EmeraldAccent,
-    onPrimary = Color.White,
-    primaryContainer = EmeraldContainerLight,
-    onPrimaryContainer = EmeraldOnContainerLight,
+private fun buildLightColorScheme(spec: AccentPaletteSpec) = lightColorScheme(
+    primary = spec.lightPrimary,
+    onPrimary = spec.lightOnPrimary,
+    primaryContainer = spec.lightContainer,
+    onPrimaryContainer = spec.lightOnContainer,
     secondary = SkyCobaltLight,
     onSecondary = Color.White,
     secondaryContainer = SkyContainerLight,
@@ -124,11 +139,11 @@ private val SageLightColorScheme = lightColorScheme(
     outlineVariant = AppLightHairline
 )
 
-private val SageDarkColorScheme = darkColorScheme(
-    primary = EmeraldVibrant,
-    onPrimary = Color(0xFF052E16),
-    primaryContainer = EmeraldContainerDark,
-    onPrimaryContainer = EmeraldOnContainerDark,
+private fun buildDarkColorScheme(spec: AccentPaletteSpec) = darkColorScheme(
+    primary = spec.darkPrimary,
+    onPrimary = spec.darkOnPrimary,
+    primaryContainer = spec.darkContainer,
+    onPrimaryContainer = spec.darkOnContainer,
     secondary = SkyCobaltDark,
     onSecondary = Color(0xFF052033),
     secondaryContainer = SkyContainerDark,
@@ -166,11 +181,17 @@ val SageShapes = Shapes(
 @Composable
 fun SageLedgerTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
+    accentPalette: AccentThemePalette = AccentThemePalette.SAGE_EMERALD,
+    privacyMasked: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val colorScheme = if (darkTheme) SageDarkColorScheme else SageLightColorScheme
-    val extraColors = if (darkTheme) DarkExtraColors else LightExtraColors
-    CompositionLocalProvider(LocalLedgerExtraColors provides extraColors) {
+    val spec = accentPalette.spec()
+    val colorScheme = if (darkTheme) buildDarkColorScheme(spec) else buildLightColorScheme(spec)
+    val extraColors = buildExtraColors(darkTheme = darkTheme, spec = spec)
+    CompositionLocalProvider(
+        LocalLedgerExtraColors provides extraColors,
+        LocalPrivacyMask provides privacyMasked
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = SageTypography,

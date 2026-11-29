@@ -48,6 +48,7 @@ import com.example.data.model.SpendingTransaction
 import com.example.data.model.ThemeModePreference
 import com.example.ui.theme.BentoEyebrowStyle
 import com.example.ui.theme.LocalLedgerExtraColors
+import com.example.ui.theme.LocalPrivacyMask
 import com.example.ui.theme.TabularAmountStyle
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -67,6 +68,8 @@ fun AccountProfileSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extraColors = LocalLedgerExtraColors.current
+    val isPrivacyMasked = LocalPrivacyMask.current
+    val haptics = rememberLedgerHaptics()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -139,7 +142,10 @@ fun AccountProfileSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = CurrencyFormatter.formatCents(monthlyIncomeCents, currencyCode),
+                            text = maskedAmount(
+                                isPrivacyMasked,
+                                CurrencyFormatter.formatCents(monthlyIncomeCents, currencyCode)
+                            ),
                             style = TabularAmountStyle.copy(fontSize = 18.sp),
                             color = MaterialTheme.colorScheme.onSurface
                         )
@@ -154,7 +160,10 @@ fun AccountProfileSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = CurrencyFormatter.formatCents(monthlyBudgetCents, currencyCode),
+                            text = maskedAmount(
+                                isPrivacyMasked,
+                                CurrencyFormatter.formatCents(monthlyBudgetCents, currencyCode)
+                            ),
                             style = TabularAmountStyle.copy(fontSize = 18.sp),
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -184,7 +193,10 @@ fun AccountProfileSheet(
                         ThemeModePreference.entries.forEach { mode ->
                             val selected = themeMode == mode
                             Surface(
-                                onClick = { onSetThemeMode(mode) },
+                                onClick = {
+                                    haptics.tick()
+                                    onSetThemeMode(mode)
+                                },
                                 shape = RoundedCornerShape(10.dp),
                                 color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
                                 modifier = Modifier.weight(1f)
@@ -290,11 +302,13 @@ fun AlertsInboxSheet(
     onRequestPostNotif: () -> Unit,
     onOpenListenerSettings: () -> Unit,
     onConfirmAlert: (SpendingTransaction) -> Unit,
+    onConfirmAll: (List<SpendingTransaction>) -> Unit = {},
     onEditAlert: (SpendingTransaction) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extraColors = LocalLedgerExtraColors.current
+    val haptics = rememberLedgerHaptics()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -432,10 +446,45 @@ fun AlertsInboxSheet(
                     }
                 }
             } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "PENDING ALERTS",
+                        style = BentoEyebrowStyle,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = {
+                            haptics.confirm()
+                            onConfirmAll(pendingAlerts)
+                        },
+                        shape = RoundedCornerShape(50),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = extraColors.positiveGreen,
+                            contentColor = Color.White
+                        ),
+                        modifier = Modifier.testTag("alerts_confirm_all_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.DoneAll,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(
+                            text = "Confirm All (${pendingAlerts.size})",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                }
+
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(320.dp),
+                        .height(300.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(pendingAlerts, key = { "inbox_${it.id}" }) { tx ->
@@ -448,7 +497,10 @@ fun AlertsInboxSheet(
                                     onDismiss()
                                     onEditAlert(tx)
                                 },
-                                onSwipeConfirm = onConfirmAlert
+                                onSwipeConfirm = { confirmed ->
+                                    haptics.confirm()
+                                    onConfirmAlert(confirmed)
+                                }
                             )
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -464,7 +516,10 @@ fun AlertsInboxSheet(
                                     Text("Edit category")
                                 }
                                 Surface(
-                                    onClick = { onConfirmAlert(tx) },
+                                    onClick = {
+                                        haptics.confirm()
+                                        onConfirmAlert(tx)
+                                    },
                                     shape = RoundedCornerShape(50),
                                     color = extraColors.positiveGreenContainer
                                 ) {

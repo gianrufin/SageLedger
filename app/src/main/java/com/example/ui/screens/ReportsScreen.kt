@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CalendarMonth
 import androidx.compose.material.icons.rounded.DonutLarge
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.FlightTakeoff
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.InsertChartOutlined
@@ -71,7 +72,10 @@ import com.example.ui.components.CrispCard
 import com.example.ui.components.SpendingTrendBarChart
 import com.example.ui.components.SplitCurrencyText
 import com.example.ui.components.icon
+import com.example.ui.components.maskedAmount
+import com.example.ui.components.rememberLedgerHaptics
 import com.example.ui.theme.LocalLedgerExtraColors
+import com.example.ui.theme.LocalPrivacyMask
 import com.example.ui.theme.MonoCodeStyle
 import com.example.ui.theme.TabularAmountStyle
 import com.example.ui.viewmodel.UiState
@@ -99,9 +103,12 @@ fun ReportsScreen(
     onSelectTripFilter: (ReportTripFilter) -> Unit = {},
     onSelectPeriod: (ReportPeriod) -> Unit,
     onSelectCustomRange: (startMillis: Long, endMillis: Long) -> Unit,
+    onExportCsv: (com.example.data.model.PeriodReportData) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val extraColors = LocalLedgerExtraColors.current
+    val isPrivacyMasked = LocalPrivacyMask.current
+    val haptics = rememberLedgerHaptics()
     var showDateRangeDialog by remember { mutableStateOf(false) }
     var chartStyle by remember { mutableStateOf(ReportChartStyle.DONUT) }
     var activeTab by remember { mutableStateOf(ReportSectionTab.EXPENSES) }
@@ -150,7 +157,7 @@ fun ReportsScreen(
                 .widthIn(max = 760.dp)
                 .statusBarsPadding()
         ) {
-            // Editorial top bar: "Report" + clean date range control
+            // Editorial top bar: "Report" + clean Export CSV & date range controls
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -163,29 +170,58 @@ fun ReportsScreen(
                     style = MaterialTheme.typography.headlineMedium,
                     color = MaterialTheme.colorScheme.onBackground
                 )
-                val periodTitle = (state as? UiState.Success)?.data?.periodLabel ?: selectedPeriod.label
-                CrispCard(
-                    onClick = { showDateRangeDialog = true },
-                    shape = RoundedCornerShape(50)
+                val successReport = (state as? UiState.Success)?.data
+                val periodTitle = successReport?.periodLabel ?: selectedPeriod.label
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    if (successReport != null) {
+                        Surface(
+                            onClick = {
+                                haptics.tick()
+                                onExportCsv(successReport)
+                            },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(0.9.dp, extraColors.hairlineBorder),
+                            modifier = Modifier
+                                .size(38.dp)
+                                .testTag("export_report_csv_button")
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Download,
+                                    contentDescription = "Export CSV",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+                    }
+                    CrispCard(
+                        onClick = { showDateRangeDialog = true },
+                        shape = RoundedCornerShape(50)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.CalendarMonth,
-                            contentDescription = "Choose period",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(15.dp)
-                        )
-                        Text(
-                            text = periodTitle,
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        Row(
+                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.CalendarMonth,
+                                contentDescription = "Choose period",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = periodTitle,
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
@@ -423,7 +459,7 @@ fun ReportsScreen(
                                                     color = MaterialTheme.colorScheme.onSurface
                                                 )
                                                 Text(
-                                                    text = "${report.transactionCount} purchases • Avg ${CurrencyFormatter.formatCompactCents(report.averagePerTransactionCents, displayCurrency)}",
+                                                    text = "${report.transactionCount} purchases • Avg ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCompactCents(report.averagePerTransactionCents, displayCurrency))}",
                                                     style = MaterialTheme.typography.bodySmall,
                                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )

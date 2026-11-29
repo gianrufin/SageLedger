@@ -6,6 +6,7 @@ import android.os.Build
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,8 +29,12 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.DeleteOutline
-import androidx.compose.material.icons.rounded.Palette
+import androidx.compose.material.icons.rounded.Info
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -50,23 +56,28 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
 import com.example.core.CurrencyFormatter
+import com.example.data.model.AccentThemePalette
 import com.example.data.model.SpendingCategory
 import com.example.data.model.ThemeModePreference
-import androidx.compose.ui.unit.sp
 import com.example.notifications.SpendingAlertNotifier
 import com.example.notifications.TransactionNotificationListenerService
 import com.example.ui.components.CrispCard
+import com.example.ui.components.rememberLedgerHaptics
+import com.example.ui.theme.LocalLedgerExtraColors
 import com.example.ui.theme.MonoCodeStyle
+import com.example.ui.theme.spec
 import com.example.ui.viewmodel.DashboardSnapshot
 import com.example.ui.viewmodel.UiState
 import com.google.firebase.Firebase
@@ -78,10 +89,11 @@ fun SettingsScreen(
     state: UiState<DashboardSnapshot>,
     themeMode: ThemeModePreference,
     onSetThemeMode: (ThemeModePreference) -> Unit,
+    accentPalette: AccentThemePalette,
+    onSetAccentPalette: (AccentThemePalette) -> Unit,
+    privacyMasked: Boolean,
+    onSetPrivacyMask: (Boolean) -> Unit,
     onSaveFinanceSettings: (incomeCents: Long, budgetCents: Long, currency: String, githubRepo: String) -> Unit,
-    onSaveCategoryBudget: (SpendingCategory, Long) -> Unit,
-    onDeletePreset: (String) -> Unit,
-    onAddPresetClicked: () -> Unit,
     onSaveMerchantRule: (keyword: String, category: SpendingCategory) -> Unit,
     onDeleteMerchantRule: (String) -> Unit,
     onCheckGitHubUpdate: (repo: String) -> Unit,
@@ -91,6 +103,8 @@ fun SettingsScreen(
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
+    val extraColors = LocalLedgerExtraColors.current
+    val haptics = rememberLedgerHaptics()
     val currentUser = Firebase.auth.currentUser
 
     var listenerEnabled by remember {
@@ -136,43 +150,8 @@ fun SettingsScreen(
         mutableStateOf(settings?.githubRepo.orEmpty())
     }
 
-    var editingBudgetCategory by remember { mutableStateOf<SpendingCategory?>(null) }
     var showAddRuleDialog by remember { mutableStateOf(false) }
-
-    if (editingBudgetCategory != null && snapshot != null) {
-        val cat = editingBudgetCategory!!
-        val existingLimit = snapshot.budgets.firstOrNull { it.categoryEnum == cat }?.monthlyLimitCents
-            ?: cat.defaultBudgetCents
-        var limitText by remember(cat) {
-            mutableStateOf(String.format(java.util.Locale.US, "%.0f", existingLimit / 100.0))
-        }
-        AlertDialog(
-            onDismissRequest = { editingBudgetCategory = null },
-            title = { Text("${cat.displayName} Budget") },
-            text = {
-                OutlinedTextField(
-                    value = limitText,
-                    onValueChange = { limitText = it.filter { ch -> ch.isDigit() || ch == '.' } },
-                    label = { Text("Monthly limit ($selectedCurrency)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val cents = ((limitText.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
-                        onSaveCategoryBudget(cat, cents)
-                        editingBudgetCategory = null
-                    }
-                ) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingBudgetCategory = null }) { Text("Cancel") }
-            }
-        )
-    }
+    var showDiagnosticsDialog by remember { mutableStateOf(false) }
 
     if (showAddRuleDialog) {
         var keyword by remember { mutableStateOf("") }
@@ -208,6 +187,7 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         if (keyword.isNotBlank()) {
+                            haptics.confirm()
                             onSaveMerchantRule(keyword, ruleCategory)
                             showAddRuleDialog = false
                         }
@@ -217,6 +197,68 @@ fun SettingsScreen(
             dismissButton = {
                 TextButton(onClick = { showAddRuleDialog = false }) { Text("Cancel") }
             }
+        )
+    }
+
+    if (showDiagnosticsDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiagnosticsDialog = false },
+            title = { Text("Updates & Recovery") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text(
+                        text = "Installed version: v${BuildConfig.VERSION_NAME}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = githubRepoInput,
+                        onValueChange = { githubRepoInput = it.take(120) },
+                        label = { Text("GitHub repository (owner/repo)") },
+                        placeholder = { Text("e.g. gianrufin/SageLedger") },
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("github_repo_input")
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val inc = ((incomeInput.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
+                            val bud = ((budgetInput.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
+                            onSaveFinanceSettings(inc, bud, selectedCurrency, githubRepoInput)
+                            onCheckGitHubUpdate(githubRepoInput)
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("check_github_updates_button")
+                    ) {
+                        Text("Save & check updates")
+                    }
+                    HorizontalDivider(color = extraColors.hairlineBorder)
+                    Text(
+                        text = "Missing entries from an earlier app build? Pull previous records into your current ledger.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            onRestoreLegacyRecords()
+                            showDiagnosticsDialog = false
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("restore_legacy_records_button")
+                    ) {
+                        Text("Restore previous records")
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showDiagnosticsDialog = false }) {
+                    Text("Close")
+                }
+            },
+            modifier = Modifier.testTag("version_diagnostics_dialog")
         )
     }
 
@@ -270,8 +312,133 @@ fun SettingsScreen(
                 }
             }
 
+            // 1. Appearance: Mode chips + 5-palette Theme Color selector + Privacy Mask toggle
             item(key = "appearance_card") {
-                SectionCard(title = "Appearance") {
+                SectionCard(title = "Appearance & Privacy") {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Theme mode",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(0.9.dp, extraColors.hairlineBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                ThemeModePreference.entries.forEach { mode ->
+                                    val selected = themeMode == mode
+                                    Surface(
+                                        onClick = {
+                                            haptics.tick()
+                                            onSetThemeMode(mode)
+                                        },
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("theme_mode_${mode.name.lowercase()}")
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 9.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = mode.label,
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = if (selected) {
+                                                    MaterialTheme.colorScheme.onPrimary
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = extraColors.hairlineBorder)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Accent color",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = accentPalette.displayName,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AccentThemePalette.entries.forEach { palette ->
+                                val spec = palette.spec()
+                                val swatchColor = if (extraColors.isDark) spec.darkPrimary else spec.lightPrimary
+                                val isSelected = accentPalette == palette
+                                Surface(
+                                    onClick = {
+                                        haptics.tick()
+                                        onSetAccentPalette(palette)
+                                    },
+                                    shape = CircleShape,
+                                    color = Color.Transparent,
+                                    border = if (isSelected) {
+                                        BorderStroke(2.2.dp, swatchColor)
+                                    } else {
+                                        BorderStroke(1.dp, extraColors.hairlineBorder)
+                                    },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("accent_palette_${palette.name.lowercase()}")
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(4.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Surface(
+                                            shape = CircleShape,
+                                            color = swatchColor,
+                                            modifier = Modifier.fillMaxSize()
+                                        ) {
+                                            if (isSelected) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.Check,
+                                                        contentDescription = "${palette.displayName} selected",
+                                                        tint = if (extraColors.isDark) spec.darkOnPrimary else spec.lightOnPrimary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    HorizontalDivider(color = extraColors.hairlineBorder)
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -289,7 +456,7 @@ fun SettingsScreen(
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
-                                        imageVector = Icons.Rounded.Palette,
+                                        imageVector = if (privacyMasked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
                                         contentDescription = null,
                                         tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(18.dp)
@@ -298,39 +465,32 @@ fun SettingsScreen(
                             }
                             Column {
                                 Text(
-                                    text = "Dark mode",
+                                    text = "Hide balances",
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Charcoal low-glare appearance",
+                                    text = "Mask monetary totals across all screens",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         }
                         Switch(
-                            checked = themeMode == ThemeModePreference.DARK,
-                            onCheckedChange = { isDark ->
-                                onSetThemeMode(if (isDark) ThemeModePreference.DARK else ThemeModePreference.LIGHT)
+                            checked = privacyMasked,
+                            onCheckedChange = { enabled ->
+                                haptics.tick()
+                                onSetPrivacyMask(enabled)
                             },
-                            modifier = Modifier.testTag("dark_mode_switch")
+                            modifier = Modifier.testTag("settings_privacy_mask_switch")
                         )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        ThemeModePreference.entries.forEach { mode ->
-                            FilterChip(
-                                selected = themeMode == mode,
-                                onClick = { onSetThemeMode(mode) },
-                                label = { Text(mode.label) }
-                            )
-                        }
                     }
                 }
             }
 
+            // 2. Budget & Currency
             item(key = "budget_income_card") {
-                SectionCard(title = "Monthly Income & Budget") {
+                SectionCard(title = "Budget & Currency") {
                     OutlinedTextField(
                         value = incomeInput,
                         onValueChange = { incomeInput = it.filter { ch -> ch.isDigit() || ch == '.' } },
@@ -348,7 +508,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Text(
-                        text = "Currency",
+                        text = "Home currency",
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -366,6 +526,7 @@ fun SettingsScreen(
                     }
                     Button(
                         onClick = {
+                            haptics.confirm()
                             val inc = ((incomeInput.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
                             val bud = ((budgetInput.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
                             onSaveFinanceSettings(inc, bud, selectedCurrency, githubRepoInput)
@@ -381,122 +542,9 @@ fun SettingsScreen(
                 }
             }
 
-            if (snapshot != null) {
-                item(key = "category_limits_card") {
-                    SectionCard(title = "Category Monthly Limits") {
-                        val budgetMap = snapshot.budgets.associateBy { it.categoryEnum }
-                        SpendingCategory.entries.forEachIndexed { idx, cat ->
-                            val limit = budgetMap[cat]?.monthlyLimitCents ?: cat.defaultBudgetCents
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = cat.displayName,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                                TextButton(onClick = { editingBudgetCategory = cat }) {
-                                    Text(CurrencyFormatter.formatCents(limit, selectedCurrency))
-                                }
-                            }
-                            if (idx < SpendingCategory.entries.lastIndex) {
-                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                            }
-                        }
-                    }
-                }
-
-                item(key = "recurring_presets_card") {
-                    SectionCard(title = "Quick-Add Recurring Buttons") {
-                        if (snapshot.recurringPresets.isEmpty()) {
-                            Text(
-                                text = "No quick-add buttons saved yet.",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            snapshot.recurringPresets.forEach { preset ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = preset.label,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = "${preset.merchant} • ${CurrencyFormatter.formatCents(preset.amountCents, selectedCurrency)}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    IconButton(onClick = { onDeletePreset(preset.id) }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Delete preset",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        OutlinedButton(onClick = onAddPresetClicked) {
-                            Text("Add recurring shortcut")
-                        }
-                    }
-                }
-
-                item(key = "merchant_rules_card") {
-                    SectionCard(title = "Custom Store Rules") {
-                        if (snapshot.merchantRules.isEmpty()) {
-                            Text(
-                                text = "No custom store overrides yet. Common chains and stores are matched automatically.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            snapshot.merchantRules.forEach { rule ->
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = rule.merchantKeyword,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = MaterialTheme.colorScheme.onSurface
-                                        )
-                                        Text(
-                                            text = rule.categoryEnum.displayName,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                    IconButton(onClick = { onDeleteMerchantRule(rule.id) }) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.DeleteOutline,
-                                            contentDescription = "Delete store rule",
-                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                        OutlinedButton(onClick = { showAddRuleDialog = true }) {
-                            Text("Add store rule")
-                        }
-                    }
-                }
-            }
-
-            item(key = "permissions_card") {
-                SectionCard(title = "Automatic Purchase Capture") {
+            // 3. Store Rules & Automatic Purchase Capture (merged cleanly)
+            item(key = "rules_capture_card") {
+                SectionCard(title = "Store Rules & Auto-Capture") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -536,7 +584,7 @@ fun SettingsScreen(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = if (postNotifGranted) "Enabled" else "Required for purchase confirmation alerts",
+                                text = if (postNotifGranted) "Enabled with Confirm & Quick Edit actions" else "Required for purchase confirmation alerts",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -549,65 +597,134 @@ fun SettingsScreen(
                             }
                         }
                     }
-                }
-            }
 
-            item(key = "github_updates_card") {
-                SectionCard(title = "App Updates (GitHub Releases)") {
-                    Text(
-                        text = "Installed version: v${BuildConfig.VERSION_NAME}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = githubRepoInput,
-                        onValueChange = { githubRepoInput = it.take(120) },
-                        label = { Text("GitHub repository (owner/repo)") },
-                        placeholder = { Text("e.g. gianrufin/SageLedger") },
-                        singleLine = true,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("github_repo_input")
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedButton(
-                            onClick = {
-                                val inc = ((incomeInput.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
-                                val bud = ((budgetInput.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
-                                onSaveFinanceSettings(inc, bud, selectedCurrency, githubRepoInput)
-                                onCheckGitHubUpdate(githubRepoInput)
-                            },
-                            modifier = Modifier.testTag("check_github_updates_button")
+                    if (snapshot != null) {
+                        HorizontalDivider(color = extraColors.hairlineBorder)
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Save & check updates")
+                            Text(
+                                text = "Custom store rules",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            TextButton(onClick = { showAddRuleDialog = true }) {
+                                Text("+ Add rule")
+                            }
+                        }
+
+                        if (snapshot.merchantRules.isEmpty()) {
+                            Text(
+                                text = "No custom store overrides yet. Common chains and stores match automatically.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            snapshot.merchantRules.forEach { rule ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = rule.merchantKeyword,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = rule.categoryEnum.displayName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    IconButton(onClick = { onDeleteMerchantRule(rule.id) }) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Delete store rule",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
 
+            // 4. Google Account
             item(key = "account_card") {
                 SectionCard(title = "Google Account") {
-                    Text(
-                        text = currentUser?.email ?: currentUser?.displayName ?: "Signed in",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Missing earlier entries from a previous build? Restore them into your current ledger.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedButton(
-                        onClick = onRestoreLegacyRecords,
-                        modifier = Modifier.testTag("restore_legacy_records_button")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Restore previous records")
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = currentUser?.displayName?.takeIf { it.isNotBlank() } ?: "Signed in",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = currentUser?.email ?: "Synced to your private cloud ledger",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = onSignOut,
+                            modifier = Modifier.testTag("sign_out_button")
+                        ) {
+                            Text("Sign out")
+                        }
                     }
-                    OutlinedButton(
-                        onClick = onSignOut,
-                        modifier = Modifier.testTag("sign_out_button")
+                }
+            }
+
+            // Quiet Version & Diagnostics footer row
+            item(key = "version_footer") {
+                CrispCard(
+                    onClick = { showDiagnosticsDialog = true },
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .defaultMinSize(minHeight = 48.dp)
+                        .testTag("version_diagnostics_footer")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Sign out")
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Info,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "SageLedger v${BuildConfig.VERSION_NAME} · Updates & Restore",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Icon(
+                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                            contentDescription = "Open updates and recovery",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }

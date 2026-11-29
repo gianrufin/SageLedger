@@ -50,6 +50,8 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.TrendingUp
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
@@ -99,8 +101,11 @@ import com.example.ui.components.AlertsInboxSheet
 import com.example.ui.components.CrispCard
 import com.example.ui.components.HeroBudgetGaugeRing
 import com.example.ui.components.LedgerTransactionRow
+import com.example.ui.components.maskedAmount
+import com.example.ui.components.rememberLedgerHaptics
 import com.example.ui.components.springPressScale
 import com.example.ui.theme.LocalLedgerExtraColors
+import com.example.ui.theme.LocalPrivacyMask
 import com.example.ui.theme.TabularAmountStyle
 import com.example.ui.viewmodel.DashboardSnapshot
 import com.example.ui.viewmodel.UiState
@@ -138,6 +143,7 @@ fun OverviewScreen(
     onAddPresetClicked: () -> Unit,
     onTransactionClick: (SpendingTransaction) -> Unit,
     onConfirmTransaction: (SpendingTransaction) -> Unit = {},
+    onConfirmAllAlerts: (List<SpendingTransaction>) -> Unit = {},
     onManualEntryClick: () -> Unit,
     onDismissUpdate: (permanentlyForTag: Boolean) -> Unit,
     userInitial: String = "S",
@@ -145,6 +151,8 @@ fun OverviewScreen(
     userEmail: String = "",
     themeMode: ThemeModePreference = ThemeModePreference.SYSTEM,
     onSetThemeMode: (ThemeModePreference) -> Unit = {},
+    privacyMasked: Boolean = false,
+    onTogglePrivacyMask: () -> Unit = {},
     onSignOut: () -> Unit = {},
     onNavigateToReports: () -> Unit = {},
     onNavigateToPlan: () -> Unit = {},
@@ -157,6 +165,8 @@ fun OverviewScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val extraColors = LocalLedgerExtraColors.current
+    val isPrivacyMasked = LocalPrivacyMask.current || privacyMasked
+    val haptics = rememberLedgerHaptics()
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
@@ -237,6 +247,7 @@ fun OverviewScreen(
                 runCatching { context.startActivity(intent) }
             },
             onConfirmAlert = onConfirmTransaction,
+            onConfirmAll = onConfirmAllAlerts,
             onEditAlert = onTransactionClick,
             onDismiss = { showAlertsSheet = false }
         )
@@ -312,7 +323,7 @@ fun OverviewScreen(
                     contentPadding = PaddingValues(top = 8.dp, bottom = 112.dp),
                     verticalArrangement = Arrangement.spacedBy(16.dp)
                 ) {
-                    // 1. Clean Greeting Header (Avatar + Greeting/Name + Search + Bell)
+                    // 1. Clean Greeting Header (Avatar + Greeting/Name + Privacy Eye + Search + Bell)
                     item(key = "overview_greeting_header") {
                         OverviewGreetingHeader(
                             userInitial = userInitial,
@@ -320,6 +331,11 @@ fun OverviewScreen(
                             unreviewedCount = data.unreviewedCount,
                             listenerNeedsAttention = !listenerEnabled || !postNotifGranted,
                             searchActive = showSearchField,
+                            privacyMasked = isPrivacyMasked,
+                            onTogglePrivacy = {
+                                haptics.tick()
+                                onTogglePrivacyMask()
+                            },
                             onAvatarClick = { showAccountSheet = true },
                             onSearchClick = {
                                 val next = !showSearchField
@@ -483,7 +499,10 @@ fun OverviewScreen(
                             ) {
                                 items(data.recurringPresets, key = { it.id }) { preset ->
                                     CrispCard(
-                                        onClick = { onQuickAddPreset(preset) },
+                                        onClick = {
+                                            haptics.confirm()
+                                            onQuickAddPreset(preset)
+                                        },
                                         shape = RoundedCornerShape(16.dp),
                                         modifier = Modifier
                                             .springPressScale()
@@ -500,7 +519,10 @@ fun OverviewScreen(
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
                                             Text(
-                                                text = CurrencyFormatter.formatCents(preset.amountCents, currency),
+                                                text = maskedAmount(
+                                                    isPrivacyMasked,
+                                                    CurrencyFormatter.formatCents(preset.amountCents, currency)
+                                                ),
                                                 style = TabularAmountStyle.copy(
                                                     fontSize = 13.sp,
                                                     color = MaterialTheme.colorScheme.primary
@@ -576,6 +598,23 @@ fun OverviewScreen(
                                 )
                             }
 
+                            val visibleFilters = remember(data.transactions, data.trips, data.unreviewedCount, activeFilter) {
+                                val usedSources = data.transactions.map { it.paymentSourceEnum }.toSet()
+                                TransactionFilter.entries.filter { filter ->
+                                    when (filter) {
+                                        TransactionFilter.ALL -> true
+                                        TransactionFilter.TRIPS -> data.trips.isNotEmpty() || data.transactions.any { !it.tripId.isNullOrBlank() }
+                                        TransactionFilter.NEEDS_REVIEW -> data.unreviewedCount > 0 || activeFilter == TransactionFilter.NEEDS_REVIEW
+                                        else -> filter.source in usedSources || activeFilter == filter
+                                    }
+                                }
+                            }
+                            LaunchedEffect(visibleFilters) {
+                                if (activeFilter !in visibleFilters) {
+                                    activeFilter = TransactionFilter.ALL
+                                }
+                            }
+
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -583,16 +622,21 @@ fun OverviewScreen(
                                     .padding(horizontal = 16.dp),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                TransactionFilter.entries.forEach { filter ->
+                                visibleFilters.forEach { filter ->
                                     val selected = activeFilter == filter
+                                    val chipLabel = if (filter == TransactionFilter.NEEDS_REVIEW && data.unreviewedCount > 0) {
+                                        "${filter.label} (${data.unreviewedCount})"
+                                    } else {
+                                        filter.label
+                                    }
                                     val selectedBg = when {
                                         filter == TransactionFilter.E_WALLET || filter == TransactionFilter.TRIPS -> extraColors.cobaltAccent
                                         filter == TransactionFilter.NEEDS_REVIEW -> extraColors.expenseCoral
-                                        else -> extraColors.contrastPillBg
+                                        else -> MaterialTheme.colorScheme.primary
                                     }
                                     val selectedText = when {
                                         filter == TransactionFilter.E_WALLET || filter == TransactionFilter.TRIPS || filter == TransactionFilter.NEEDS_REVIEW -> Color.White
-                                        else -> extraColors.contrastPillText
+                                        else -> MaterialTheme.colorScheme.onPrimary
                                     }
 
                                     Surface(
@@ -605,11 +649,11 @@ fun OverviewScreen(
                                             .testTag("tx_filter_${filter.name.lowercase()}")
                                     ) {
                                         Box(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                            modifier = Modifier.padding(horizontal = 13.dp, vertical = 7.dp),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
-                                                text = filter.label,
+                                                text = chipLabel,
                                                 style = MaterialTheme.typography.labelLarge,
                                                 color = if (selected) selectedText else MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -718,7 +762,10 @@ fun OverviewScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = CurrencyFormatter.formatCents(group.dayTotalCents, currency),
+                                        text = maskedAmount(
+                                            isPrivacyMasked,
+                                            CurrencyFormatter.formatCents(group.dayTotalCents, currency)
+                                        ),
                                         style = TabularAmountStyle.copy(
                                             fontSize = 13.sp,
                                             color = MaterialTheme.colorScheme.onBackground
@@ -739,7 +786,10 @@ fun OverviewScreen(
                                             currencyCode = txTrip?.currencyCode ?: currency,
                                             tripName = txTrip?.name,
                                             onClick = { onTransactionClick(tx) },
-                                            onSwipeConfirm = onConfirmTransaction,
+                                            onSwipeConfirm = { confirmed ->
+                                                haptics.confirm()
+                                                onConfirmTransaction(confirmed)
+                                            },
                                             showBottomDivider = idx < group.items.lastIndex
                                         )
                                     }
@@ -760,6 +810,8 @@ private fun OverviewGreetingHeader(
     unreviewedCount: Int,
     listenerNeedsAttention: Boolean,
     searchActive: Boolean,
+    privacyMasked: Boolean,
+    onTogglePrivacy: () -> Unit,
     onAvatarClick: () -> Unit,
     onSearchClick: () -> Unit,
     onBellClick: () -> Unit
@@ -827,11 +879,30 @@ private fun OverviewGreetingHeader(
             }
         }
 
-        // Right: Search & Bell circular action buttons
+        // Right: Privacy Eye, Search & Bell circular action buttons
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            Surface(
+                onClick = onTogglePrivacy,
+                shape = CircleShape,
+                color = if (privacyMasked) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
+                border = BorderStroke(0.8.dp, extraColors.hairlineBorder),
+                modifier = Modifier
+                    .size(44.dp)
+                    .testTag("privacy_mask_toggle")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = if (privacyMasked) Icons.Rounded.VisibilityOff else Icons.Rounded.Visibility,
+                        contentDescription = if (privacyMasked) "Show balances" else "Hide balances",
+                        tint = if (privacyMasked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
             Surface(
                 onClick = onSearchClick,
                 shape = CircleShape,
@@ -948,8 +1019,12 @@ private fun MonthlySpendingHeroCard(
                         style = MaterialTheme.typography.bodySmall,
                         color = extraColors.heroCardMuted
                     )
+                    val isPrivacyMasked = LocalPrivacyMask.current
                     Text(
-                        text = CurrencyFormatter.formatCents(spentCents, currencyCode),
+                        text = maskedAmount(
+                            isPrivacyMasked,
+                            CurrencyFormatter.formatCents(spentCents, currencyCode)
+                        ),
                         style = TabularAmountStyle.copy(
                             fontSize = 30.sp,
                             fontWeight = FontWeight.Bold,
@@ -965,6 +1040,8 @@ private fun MonthlySpendingHeroCard(
                     shape = RoundedCornerShape(50),
                     color = extraColors.heroCardChipBg
                 ) {
+                    val isPrivacyMasked = LocalPrivacyMask.current
+                    val chipInk = if (isOver) Color(0xFFFCA5A5) else extraColors.heroAccentChipInk
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
@@ -973,17 +1050,17 @@ private fun MonthlySpendingHeroCard(
                         Icon(
                             imageVector = Icons.Rounded.TrendingUp,
                             contentDescription = null,
-                            tint = if (isOver) Color(0xFFF87171) else Color(0xFF4ADE80),
+                            tint = if (isOver) Color(0xFFF87171) else extraColors.heroAccentChipInk,
                             modifier = Modifier.size(13.dp)
                         )
                         Text(
                             text = if (isOver) {
-                                "Over by ${CurrencyFormatter.formatCompactCents(-remainingCents, currencyCode)}"
+                                "Over by ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCompactCents(-remainingCents, currencyCode))}"
                             } else {
-                                "Left ${CurrencyFormatter.formatCompactCents(remainingCents, currencyCode)}"
+                                "Left ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCompactCents(remainingCents, currencyCode))}"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = if (isOver) Color(0xFFFCA5A5) else Color(0xFF86EFAC),
+                            color = chipInk,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -1012,6 +1089,7 @@ private fun OverviewSummaryRow(
     modifier: Modifier = Modifier
 ) {
     val extraColors = LocalLedgerExtraColors.current
+    val isPrivacyMasked = LocalPrivacyMask.current
     val isOver = budgetCents - spentCents < 0L
     val projectedPositive = projection.projectedSavingsCents >= 0L
     val absProjected = if (projectedPositive) projection.projectedSavingsCents else -projection.projectedSavingsCents
@@ -1027,9 +1105,12 @@ private fun OverviewSummaryRow(
             value = if (isOver || projection.dailyAllowanceCents <= 0L) {
                 "Limit hit"
             } else {
-                CurrencyFormatter.formatCents(projection.dailyAllowanceCents, currencyCode)
+                maskedAmount(
+                    isPrivacyMasked,
+                    CurrencyFormatter.formatCents(projection.dailyAllowanceCents, currencyCode)
+                )
             },
-            subLabel = "${projection.remainingDaysInMonth}d left · Cap ${CurrencyFormatter.formatCompactCents(budgetCents, currencyCode)}",
+            subLabel = "${projection.remainingDaysInMonth}d left · Cap ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCompactCents(budgetCents, currencyCode))}",
             valueColor = if (isOver) extraColors.expenseCoral else MaterialTheme.colorScheme.onSurface,
             onClick = onSafeLimitClick,
             modifier = Modifier
@@ -1040,7 +1121,10 @@ private fun OverviewSummaryRow(
         SummaryBentoCard(
             icon = Icons.Rounded.Savings,
             label = if (projectedPositive) "Projected Savings" else "Projected Deficit",
-            value = projectedPrefix + CurrencyFormatter.formatCompactCents(absProjected, currencyCode),
+            value = maskedAmount(
+                isPrivacyMasked,
+                projectedPrefix + CurrencyFormatter.formatCompactCents(absProjected, currencyCode)
+            ),
             subLabel = "${projection.noSpendDaysThisMonth} no-spend ${if (projection.noSpendDaysThisMonth == 1) "day" else "days"}",
             valueColor = if (projectedPositive) MaterialTheme.colorScheme.onSurface else extraColors.expenseCoral,
             onClick = onProjectedSavingsClick,
