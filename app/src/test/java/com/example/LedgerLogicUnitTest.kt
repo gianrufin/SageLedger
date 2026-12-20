@@ -5,6 +5,8 @@ import com.example.core.LedgerAnalytics
 import com.example.data.categorization.MerchantCategorizer
 import com.example.data.categorization.PurchaseNotificationParser
 import com.example.data.model.AccentThemePalette
+import com.example.data.model.CategoryCatalog
+import com.example.data.model.CustomCategory
 import com.example.data.model.MerchantRule
 import com.example.data.model.PaymentSource
 import com.example.data.model.ReportPeriod
@@ -12,7 +14,14 @@ import com.example.data.model.ReportTripFilter
 import com.example.data.model.SpendingCategory
 import com.example.data.model.SpendingTransaction
 import com.example.data.model.Trip
+import com.example.data.categorization.ParseEvaluationResult
 import com.example.data.remote.GitHubUpdateRepository
+import com.example.notifications.CaptureBannerIssue
+import com.example.notifications.CaptureHealthEvaluator
+import com.example.notifications.CaptureHealthSnapshot
+import com.example.notifications.FingerprintWindow
+import com.example.notifications.OemBrand
+import com.example.notifications.detectOemBrand
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -79,17 +88,24 @@ class LedgerLogicUnitTest {
     @Test
     fun categorizerMatchesStoresAndUserRules() {
         val categorizer = MerchantCategorizer()
-        assertEquals(SpendingCategory.CONVENIENCE, categorizer.categorizeLocal("7-Eleven #123"))
-        assertEquals(SpendingCategory.GADGETS, categorizer.categorizeLocal("Best Buy"))
-        assertEquals(SpendingCategory.FOOD, categorizer.categorizeLocal("Jollibee"))
-        assertEquals(SpendingCategory.TRANSPORT_FUEL, categorizer.categorizeLocal("Shell Station"))
-        assertEquals(SpendingCategory.GROCERIES, categorizer.categorizeLocal("Trader Joe's"))
+        assertEquals(SpendingCategory.CONVENIENCE.name, categorizer.categorizeLocal("7-Eleven #123"))
+        assertEquals(SpendingCategory.GADGETS.name, categorizer.categorizeLocal("Best Buy"))
+        assertEquals(SpendingCategory.FOOD.name, categorizer.categorizeLocal("Jollibee"))
+        assertEquals(SpendingCategory.TRANSPORT_FUEL.name, categorizer.categorizeLocal("Shell Station"))
+        assertEquals(SpendingCategory.GROCERIES.name, categorizer.categorizeLocal("Trader Joe's"))
+        assertEquals(SpendingCategory.ENTERTAINMENT.name, categorizer.categorizeLocal("SM Cinema"))
+        assertEquals(SpendingCategory.PETS.name, categorizer.categorizeLocal("Pet Express"))
+        assertEquals(SpendingCategory.HEALTH.name, categorizer.categorizeLocal("Mercury Drug"))
+        assertEquals(SpendingCategory.SUBSCRIPTIONS.name, categorizer.categorizeLocal("Spotify Premium"))
+        assertEquals(SpendingCategory.PERSONAL_CARE.name, categorizer.categorizeLocal("David's Salon"))
+        assertEquals(SpendingCategory.EDUCATION.name, categorizer.categorizeLocal("National Book Store"))
+        assertEquals(SpendingCategory.GIFTS.name, categorizer.categorizeLocal("FlowerStore PH"))
 
         val customRules = listOf(
             MerchantRule(id = "r1", merchantKeyword = "kissa corner", category = SpendingCategory.FOOD.name)
         )
         assertEquals(
-            SpendingCategory.FOOD,
+            SpendingCategory.FOOD.name,
             categorizer.categorizeLocal("Kissa Corner Cafe", userRules = customRules)
         )
     }
@@ -357,5 +373,203 @@ class LedgerLogicUnitTest {
         assertEquals(AccentThemePalette.OCEAN_COBALT, AccentThemePalette.fromRaw("OCEAN_COBALT"))
         assertEquals(AccentThemePalette.SAGE_EMERALD, AccentThemePalette.fromRaw("UNKNOWN_PALETTE"))
         assertEquals(AccentThemePalette.SAGE_EMERALD, AccentThemePalette.fromRaw(null))
+    }
+
+    @Test
+    fun customCategoriesMergeCategorizeAnalyzeAndExport() {
+        assertEquals(15, SpendingCategory.entries.size)
+
+        val customPetOverride = CustomCategory(
+            id = SpendingCategory.PETS.name,
+            name = "Fur Babies",
+            shortLabel = "FurKids",
+            iconKey = "pets",
+            colorHex = "#E91E63",
+            builtInOverride = true,
+            sortOrder = 5
+        )
+        val customHobby = CustomCategory(
+            id = "cat_board_games_ab12",
+            name = "Board Games",
+            shortLabel = "Games",
+            iconKey = "star",
+            colorHex = "#8B5CF6",
+            builtInOverride = false,
+            sortOrder = 15
+        )
+        val merged = CategoryCatalog.merge(listOf(customPetOverride, customHobby))
+        assertEquals(16, merged.size)
+
+        val resolvedPet = CategoryCatalog.resolveFromList(SpendingCategory.PETS.name, merged)
+        assertEquals("Fur Babies", resolvedPet.displayName)
+        assertEquals("FurKids", resolvedPet.shortLabel)
+        assertTrue(resolvedPet.hasOverride)
+
+        val resolvedHobby = CategoryCatalog.resolveFromList("cat_board_games_ab12", merged)
+        assertEquals("Board Games", resolvedHobby.displayName)
+        assertFalse(resolvedHobby.isBuiltIn)
+
+        val fallback = CategoryCatalog.resolveFromList("non_existent_cat", merged)
+        assertEquals(SpendingCategory.OTHER.name, fallback.id)
+
+        val categorizer = MerchantCategorizer()
+        assertEquals(
+            "cat_board_games_ab12",
+            categorizer.categorizeLocal("Board Games Cafe", categories = merged)
+        )
+
+        val generatedId = CategoryCatalog.generateCustomCategoryId("Side Hustle!")
+        assertTrue(generatedId.startsWith("cat_side_hustle_"))
+
+        val now = System.currentTimeMillis()
+        val txs = listOf(
+            SpendingTransaction(
+                id = "t_custom",
+                merchant = "Dice & Meeples",
+                amountCents = 15_000L,
+                category = "cat_board_games_ab12",
+                paymentSource = PaymentSource.CASH.name,
+                occurredAtMillis = now
+            )
+        )
+        val report = LedgerAnalytics.computePeriodReport(
+            allTransactions = txs,
+            budgets = emptyList(),
+            period = ReportPeriod.MONTH,
+            customStartMillis = null,
+            customEndMillis = null,
+            nowMillis = now,
+            homeCurrencyCode = "PHP",
+            categories = merged
+        )
+        assertEquals(16, report.categoryBreakdown.size)
+        assertEquals("Board Games", report.categoryBreakdown.first().categoryInfo.displayName)
+        assertEquals(15_000L, report.categoryBreakdown.first().spentCents)
+
+        val csv = CsvExporter.buildReportCsv(
+            report = report,
+            trips = emptyList(),
+            homeCurrencyCode = "PHP",
+            categories = merged
+        )
+        assertTrue(csv.contains(",Board Games,"))
+    }
+
+    @Test
+    fun parsesPhilippineBanksAndEWalletsAndIgnoresIncomingCredits() {
+        val gotyme = PurchaseNotificationParser.evaluateNotification(
+            packageName = "ph.gotyme.app",
+            title = "GoTyme Bank",
+            body = "Successful payment of PHP 620.00 to Mercury Drug via QR Ph."
+        )
+        assertTrue(gotyme is ParseEvaluationResult.Matched)
+        gotyme as ParseEvaluationResult.Matched
+        assertEquals("GoTyme", gotyme.sourceLabel)
+        assertEquals(62_000L, gotyme.purchase.amountCents)
+        assertEquals("Mercury Drug", gotyme.purchase.merchant)
+        assertEquals(PaymentSource.E_WALLET, gotyme.purchase.paymentSource)
+
+        val bpi = PurchaseNotificationParser.evaluateNotification(
+            packageName = "com.bpi.ng.app",
+            title = "BPI Mobile",
+            body = "You paid PHP 1,850.00 to Meralco using InstaPay."
+        )
+        assertTrue(bpi is ParseEvaluationResult.Matched)
+        bpi as ParseEvaluationResult.Matched
+        assertEquals("BPI", bpi.sourceLabel)
+        assertEquals(185_000L, bpi.purchase.amountCents)
+
+        val received = PurchaseNotificationParser.evaluateNotification(
+            packageName = "com.globe.gcash.android",
+            title = "GCash",
+            body = "You have received PHP 500.00 from Juan Dela Cruz."
+        )
+        assertTrue(received is ParseEvaluationResult.Ignored)
+
+        val cashIn = PurchaseNotificationParser.evaluateRawText(
+            "Cash in of ₱1,000.00 successful via BDO."
+        )
+        assertTrue(cashIn is ParseEvaluationResult.Ignored)
+
+        val bdoCard = PurchaseNotificationParser.evaluateNotification(
+            packageName = "com.bdo.pay",
+            title = "BDO Pay",
+            body = "Your BDO card ending 4421 was used for ₱499.50 at Jollibee."
+        )
+        assertTrue(bdoCard is ParseEvaluationResult.Matched)
+        bdoCard as ParseEvaluationResult.Matched
+        assertEquals(49_950L, bdoCard.purchase.amountCents)
+        assertEquals("Jollibee", bdoCard.purchase.merchant)
+        assertEquals(PaymentSource.CREDIT_CARD, bdoCard.purchase.paymentSource)
+    }
+
+    @Test
+    fun captureHealthEvaluatorPrioritizesIssuesCorrectly() {
+        assertEquals(
+            CaptureBannerIssue.ACCESS_OFF,
+            CaptureHealthEvaluator.primaryIssue(
+                CaptureHealthSnapshot(isAccessEnabled = false, isBound = false, postNotifGranted = false)
+            )
+        )
+        assertEquals(
+            CaptureBannerIssue.POST_NOTIF_OFF,
+            CaptureHealthEvaluator.primaryIssue(
+                CaptureHealthSnapshot(isAccessEnabled = true, isBound = false, postNotifGranted = false)
+            )
+        )
+        assertEquals(
+            CaptureBannerIssue.LISTENER_DISCONNECTED,
+            CaptureHealthEvaluator.primaryIssue(
+                CaptureHealthSnapshot(isAccessEnabled = true, isBound = false, postNotifGranted = true, pendingQueueCount = 2)
+            )
+        )
+        assertEquals(
+            CaptureBannerIssue.PENDING_QUEUE,
+            CaptureHealthEvaluator.primaryIssue(
+                CaptureHealthSnapshot(isAccessEnabled = true, isBound = true, postNotifGranted = true, pendingQueueCount = 1)
+            )
+        )
+        assertEquals(
+            CaptureBannerIssue.BATTERY_RESTRICTED,
+            CaptureHealthEvaluator.primaryIssue(
+                CaptureHealthSnapshot(
+                    isAccessEnabled = true,
+                    isBound = true,
+                    postNotifGranted = true,
+                    pendingQueueCount = 0,
+                    isBatteryUnrestricted = false
+                )
+            )
+        )
+        assertEquals(
+            CaptureBannerIssue.NONE,
+            CaptureHealthEvaluator.primaryIssue(
+                CaptureHealthSnapshot(
+                    isAccessEnabled = true,
+                    isBound = true,
+                    postNotifGranted = true,
+                    pendingQueueCount = 0,
+                    isBatteryUnrestricted = true
+                )
+            )
+        )
+    }
+
+    @Test
+    fun fingerprintWindowAndOemBrandDetectionWork() {
+        val now = 1_000_000L
+        val map = FingerprintWindow.pruneAndPut(emptyMap(), "fp_a", now - 30_000L, retentionMs = 60_000L)
+        assertTrue(FingerprintWindow.isDuplicate(map, "fp_a", now, windowMs = 60_000L))
+        assertFalse(FingerprintWindow.isDuplicate(map, "fp_a", now, windowMs = 15_000L))
+        val pruned = FingerprintWindow.pruneAndPut(map, "fp_b", now + 40_000L, retentionMs = 60_000L)
+        assertFalse(pruned.containsKey("fp_a"))
+        assertTrue(pruned.containsKey("fp_b"))
+
+        assertEquals(OemBrand.SAMSUNG, detectOemBrand("samsung"))
+        assertEquals(OemBrand.XIAOMI, detectOemBrand("Xiaomi"))
+        assertEquals(OemBrand.XIAOMI, detectOemBrand("POCO"))
+        assertEquals(OemBrand.OPPO_FAMILY, detectOemBrand("OnePlus"))
+        assertEquals(OemBrand.OPPO_FAMILY, detectOemBrand("realme"))
+        assertEquals(OemBrand.PIXEL_STOCK, detectOemBrand("Google"))
     }
 }

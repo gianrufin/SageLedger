@@ -34,7 +34,21 @@ service cloud.firestore {
     }
 
     function isValidCategory(cat) {
-      return cat in ['FOOD', 'GROCERIES', 'TRANSPORT_FUEL', 'CONVENIENCE', 'GADGETS', 'UTILITIES', 'SHOPPING', 'OTHER'];
+      return isValidId(cat);
+    }
+
+    function isValidCustomCategory(data, userId, categoryId) {
+      return data.userId is string && data.userId == userId &&
+             isValidId(categoryId) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 40 &&
+             data.shortLabel is string && data.shortLabel.size() >= 1 && data.shortLabel.size() <= 16 &&
+             data.iconKey is string && data.iconKey.size() >= 1 && data.iconKey.size() <= 40 && data.iconKey.matches('^[a-zA-Z0-9_]+$') &&
+             data.colorHex is string && data.colorHex.matches('^#[0-9A-Fa-f]{6}$') &&
+             data.defaultBudgetCents is int && data.defaultBudgetCents >= 0 && data.defaultBudgetCents <= 1000000000 &&
+             data.builtInOverride is bool &&
+             data.sortOrder is int && data.sortOrder >= 0 && data.sortOrder <= 10000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidPaymentSource(src) {
@@ -196,6 +210,24 @@ service cloud.firestore {
                        incoming().createdAt == existing().createdAt &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['merchantKeyword', 'category', 'updatedAt']);
       allow delete: if isVerifiedOwner(userId) && isValidId(ruleId);
+    }
+
+    match /users/{userId}/categories/{categoryId} {
+      allow get: if isOwner(userId) && isValidId(categoryId);
+      allow list: if isOwner(userId);
+      allow create: if isVerifiedOwner(userId) &&
+                       isValidId(categoryId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'shortLabel', 'iconKey', 'colorHex', 'defaultBudgetCents', 'builtInOverride', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'shortLabel', 'iconKey', 'colorHex', 'defaultBudgetCents', 'builtInOverride', 'sortOrder', 'createdAt', 'updatedAt']) &&
+                       isValidCustomCategory(incoming(), userId, categoryId);
+      allow update: if isVerifiedOwner(userId) &&
+                       isValidId(categoryId) &&
+                       isValidCustomCategory(incoming(), userId, categoryId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().builtInOverride == existing().builtInOverride &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'shortLabel', 'iconKey', 'colorHex', 'defaultBudgetCents', 'sortOrder', 'updatedAt']);
+      allow delete: if isVerifiedOwner(userId) && isValidId(categoryId);
     }
 
     match /users/{userId}/settings/{settingId} {

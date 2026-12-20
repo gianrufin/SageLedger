@@ -20,21 +20,38 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.MenuBook
 import androidx.compose.material.icons.automirrored.rounded.ReceiptLong
 import androidx.compose.material.icons.rounded.AccountBalanceWallet
 import androidx.compose.material.icons.rounded.Bolt
+import androidx.compose.material.icons.rounded.CardGiftcard
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChildCare
 import androidx.compose.material.icons.rounded.CreditCard
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Devices
 import androidx.compose.material.icons.rounded.DirectionsCar
 import androidx.compose.material.icons.rounded.Edit
+import androidx.compose.material.icons.rounded.Favorite
+import androidx.compose.material.icons.rounded.FitnessCenter
+import androidx.compose.material.icons.rounded.Flight
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.LocalCafe
 import androidx.compose.material.icons.rounded.LocalConvenienceStore
 import androidx.compose.material.icons.rounded.LocalGroceryStore
+import androidx.compose.material.icons.rounded.Movie
+import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Payments
+import androidx.compose.material.icons.rounded.Pets
 import androidx.compose.material.icons.rounded.QrCode2
 import androidx.compose.material.icons.rounded.Restaurant
+import androidx.compose.material.icons.rounded.School
 import androidx.compose.material.icons.rounded.ShoppingBag
 import androidx.compose.material.icons.rounded.Sms
+import androidx.compose.material.icons.rounded.Spa
+import androidx.compose.material.icons.rounded.Star
+import androidx.compose.material.icons.rounded.Subscriptions
+import androidx.compose.material.icons.rounded.WorkOutline
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,16 +63,15 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.rememberSwipeToDismissBoxState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -73,6 +89,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.CurrencyFormatter
 import com.example.core.LedgerAnalytics
+import com.example.data.model.CategoryCatalog
+import com.example.data.model.CategoryDisplayInfo
 import com.example.data.model.PaymentSource
 import com.example.data.model.SpendingCategory
 import com.example.data.model.SpendingTransaction
@@ -81,16 +99,51 @@ import com.example.ui.theme.LocalLedgerExtraColors
 import com.example.ui.theme.LocalPrivacyMask
 import com.example.ui.theme.TabularAmountStyle
 
-fun SpendingCategory.icon(): ImageVector = when (this) {
-    SpendingCategory.FOOD -> Icons.Rounded.Restaurant
-    SpendingCategory.GROCERIES -> Icons.Rounded.LocalGroceryStore
-    SpendingCategory.TRANSPORT_FUEL -> Icons.Rounded.DirectionsCar
-    SpendingCategory.CONVENIENCE -> Icons.Rounded.LocalConvenienceStore
-    SpendingCategory.GADGETS -> Icons.Rounded.Devices
-    SpendingCategory.UTILITIES -> Icons.Rounded.Bolt
-    SpendingCategory.SHOPPING -> Icons.Rounded.ShoppingBag
-    SpendingCategory.OTHER -> Icons.AutoMirrored.Rounded.ReceiptLong
+data class CategoryIconOption(
+    val key: String,
+    val label: String,
+    val icon: ImageVector
+)
+
+object CategoryIconCatalog {
+    val options: List<CategoryIconOption> = listOf(
+        CategoryIconOption("restaurant", "Dining", Icons.Rounded.Restaurant),
+        CategoryIconOption("coffee", "Coffee", Icons.Rounded.LocalCafe),
+        CategoryIconOption("grocery", "Grocery", Icons.Rounded.LocalGroceryStore),
+        CategoryIconOption("car", "Transport", Icons.Rounded.DirectionsCar),
+        CategoryIconOption("convenience", "Mini-Mart", Icons.Rounded.LocalConvenienceStore),
+        CategoryIconOption("movie", "Fun", Icons.Rounded.Movie),
+        CategoryIconOption("music", "Music", Icons.Rounded.MusicNote),
+        CategoryIconOption("pets", "Pets", Icons.Rounded.Pets),
+        CategoryIconOption("health", "Health", Icons.Rounded.Favorite),
+        CategoryIconOption("fitness", "Fitness", Icons.Rounded.FitnessCenter),
+        CategoryIconOption("subscriptions", "Subs", Icons.Rounded.Subscriptions),
+        CategoryIconOption("spa", "Self-Care", Icons.Rounded.Spa),
+        CategoryIconOption("school", "Learn", Icons.Rounded.School),
+        CategoryIconOption("book", "Books", Icons.AutoMirrored.Rounded.MenuBook),
+        CategoryIconOption("gift", "Gifts", Icons.Rounded.CardGiftcard),
+        CategoryIconOption("devices", "Tech", Icons.Rounded.Devices),
+        CategoryIconOption("bolt", "Utilities", Icons.Rounded.Bolt),
+        CategoryIconOption("shopping", "Shop", Icons.Rounded.ShoppingBag),
+        CategoryIconOption("flight", "Travel", Icons.Rounded.Flight),
+        CategoryIconOption("home", "Home", Icons.Rounded.Home),
+        CategoryIconOption("work", "Work", Icons.Rounded.WorkOutline),
+        CategoryIconOption("child", "Family", Icons.Rounded.ChildCare),
+        CategoryIconOption("star", "Star", Icons.Rounded.Star),
+        CategoryIconOption("receipt", "Other", Icons.AutoMirrored.Rounded.ReceiptLong)
+    )
+
+    private val byKey: Map<String, ImageVector> = options.associate { it.key to it.icon }
+
+    fun iconForKey(key: String?): ImageVector =
+        byKey[key?.lowercase()?.trim()] ?: Icons.AutoMirrored.Rounded.ReceiptLong
 }
+
+fun SpendingCategory.icon(): ImageVector =
+    CategoryIconCatalog.iconForKey(defaultIconKey)
+
+fun CategoryDisplayInfo.icon(): ImageVector =
+    CategoryIconCatalog.iconForKey(iconKey)
 
 fun PaymentSource.icon(): ImageVector = when (this) {
     PaymentSource.GOOGLE_PAY -> Icons.Rounded.AccountBalanceWallet
@@ -105,7 +158,7 @@ fun Modifier.springPressScale(pressedScale: Float = 0.97f): Modifier = composed 
     var pressed by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (pressed) pressedScale else 1f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMedium),
+        animationSpec = LedgerMotion.SnappyPressSpring,
         label = "pressScale"
     )
     this
@@ -185,7 +238,7 @@ fun SplitCurrencyText(
 }
 
 /**
- * Smoked-slate Dark Bento card container with translucent hairline edge and subtle sheen.
+ * Smoked-slate Dark Bento card container with translucent hairline edge.
  */
 @Composable
 fun CrispCard(
@@ -225,8 +278,9 @@ fun CrispCard(
 }
 
 /**
- * Clean bento transaction row designed to live inside a unified daily bento card
- * with subtle translucent dividers and swipe-right review confirmation.
+ * Clean bento transaction row supporting:
+ * - Swipe Right (`StartToEnd`) on unreviewed alerts to confirm
+ * - Swipe Left (`EndToStart`) on any transaction when [onSwipeDelete] is provided
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -235,70 +289,143 @@ fun LedgerTransactionRow(
     currencyCode: String,
     onClick: () -> Unit,
     onSwipeConfirm: (SpendingTransaction) -> Unit,
+    onSwipeDelete: ((SpendingTransaction) -> Unit)? = null,
+    categoryInfo: CategoryDisplayInfo = CategoryCatalog.resolve(transaction.category),
     showBottomDivider: Boolean = true,
     modifier: Modifier = Modifier,
     dismissOutOnConfirm: Boolean = false,
     tripName: String? = null
 ) {
     val extraColors = LocalLedgerExtraColors.current
+    val canSwipeConfirm = transaction.needsReview
+    val canSwipeDelete = onSwipeDelete != null
+    val latestOnConfirm by rememberUpdatedState(onSwipeConfirm)
+    val latestOnDelete by rememberUpdatedState(onSwipeDelete)
 
     Column(modifier = modifier.fillMaxWidth()) {
-        if (!transaction.needsReview) {
+        if (!canSwipeConfirm && !canSwipeDelete) {
             LedgerRowContent(
                 transaction = transaction,
                 currencyCode = currencyCode,
+                categoryInfo = categoryInfo,
                 tripName = tripName,
                 onClick = onClick
             )
         } else {
-            val dismissState = rememberSwipeToDismissBoxState(
-                confirmValueChange = { value ->
-                    if (value == SwipeToDismissBoxValue.StartToEnd) {
-                        onSwipeConfirm(transaction)
-                        dismissOutOnConfirm
-                    } else {
-                        false
-                    }
-                }
-            )
-            SwipeToDismissBox(
-                state = dismissState,
-                enableDismissFromStartToEnd = true,
-                enableDismissFromEndToStart = false,
-                backgroundContent = {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(extraColors.positiveGreen)
-                            .padding(horizontal = 20.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Check,
-                                contentDescription = "Confirm alert",
-                                tint = MaterialTheme.colorScheme.onPrimary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Confirm purchase",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onPrimary
-                            )
+            key(transaction.id, canSwipeConfirm, canSwipeDelete) {
+                val dismissState = rememberSwipeToDismissBoxState(
+                    confirmValueChange = { value ->
+                        when (value) {
+                            SwipeToDismissBoxValue.StartToEnd -> {
+                                if (canSwipeConfirm) {
+                                    latestOnConfirm(transaction)
+                                    dismissOutOnConfirm
+                                } else {
+                                    false
+                                }
+                            }
+                            SwipeToDismissBoxValue.EndToStart -> {
+                                val deleter = latestOnDelete
+                                if (deleter != null) {
+                                    deleter(transaction)
+                                    true
+                                } else {
+                                    false
+                                }
+                            }
+                            SwipeToDismissBoxValue.Settled -> false
                         }
                     }
-                }
-            ) {
-                Surface(color = MaterialTheme.colorScheme.surface) {
-                    LedgerRowContent(
-                        transaction = transaction,
-                        currencyCode = currencyCode,
-                        tripName = tripName,
-                        onClick = onClick
-                    )
+                )
+                SwipeToDismissBox(
+                    state = dismissState,
+                    enableDismissFromStartToEnd = canSwipeConfirm,
+                    enableDismissFromEndToStart = canSwipeDelete,
+                    backgroundContent = {
+                        val target = dismissState.targetValue
+                        val iconScale by animateFloatAsState(
+                            targetValue = if (target != SwipeToDismissBoxValue.Settled) 1.12f else 0.86f,
+                            animationSpec = spring(dampingRatio = 0.7f, stiffness = Spring.StiffnessMedium),
+                            label = "swipeIconScale"
+                        )
+                        when (dismissState.dismissDirection) {
+                            SwipeToDismissBoxValue.StartToEnd -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(extraColors.positiveGreen)
+                                        .padding(horizontal = 20.dp),
+                                    contentAlignment = Alignment.CenterStart
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Confirm alert",
+                                            tint = Color.White,
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .graphicsLayer {
+                                                    scaleX = iconScale
+                                                    scaleY = iconScale
+                                                }
+                                        )
+                                        Text(
+                                            text = "Confirm",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White
+                                        )
+                                    }
+                                }
+                            }
+                            SwipeToDismissBoxValue.EndToStart -> {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(extraColors.expenseCoral)
+                                        .padding(horizontal = 20.dp),
+                                    contentAlignment = Alignment.CenterEnd
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "Delete",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White
+                                        )
+                                        Icon(
+                                            imageVector = Icons.Rounded.DeleteOutline,
+                                            contentDescription = "Delete transaction",
+                                            tint = Color.White,
+                                            modifier = Modifier
+                                                .size(20.dp)
+                                                .graphicsLayer {
+                                                    scaleX = iconScale
+                                                    scaleY = iconScale
+                                                }
+                                        )
+                                    }
+                                }
+                            }
+                            SwipeToDismissBoxValue.Settled -> {
+                                Box(modifier = Modifier.fillMaxSize())
+                            }
+                        }
+                    }
+                ) {
+                    Surface(color = MaterialTheme.colorScheme.surface) {
+                        LedgerRowContent(
+                            transaction = transaction,
+                            currencyCode = currencyCode,
+                            categoryInfo = categoryInfo,
+                            tripName = tripName,
+                            onClick = onClick
+                        )
+                    }
                 }
             }
         }
@@ -317,10 +444,10 @@ fun LedgerTransactionRow(
 private fun LedgerRowContent(
     transaction: SpendingTransaction,
     currencyCode: String,
+    categoryInfo: CategoryDisplayInfo,
     tripName: String? = null,
     onClick: () -> Unit
 ) {
-    val category = transaction.categoryEnum
     val source = transaction.paymentSourceEnum
     val extraColors = LocalLedgerExtraColors.current
 
@@ -337,18 +464,18 @@ private fun LedgerRowContent(
         Box(modifier = Modifier.size(42.dp)) {
             Surface(
                 shape = RoundedCornerShape(13.dp),
-                color = category.chartColor.copy(alpha = if (extraColors.isDark) 0.14f else 0.12f),
+                color = categoryInfo.color.copy(alpha = if (extraColors.isDark) 0.14f else 0.12f),
                 border = BorderStroke(
                     0.8.dp,
-                    category.chartColor.copy(alpha = if (extraColors.isDark) 0.25f else 0.18f)
+                    categoryInfo.color.copy(alpha = if (extraColors.isDark) 0.25f else 0.18f)
                 ),
                 modifier = Modifier.fillMaxSize()
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
-                        imageVector = category.icon(),
-                        contentDescription = category.displayName,
-                        tint = category.chartColor,
+                        imageVector = categoryInfo.icon(),
+                        contentDescription = categoryInfo.displayName,
+                        tint = categoryInfo.color,
                         modifier = Modifier.size(20.dp)
                     )
                 }
@@ -401,25 +528,39 @@ private fun LedgerRowContent(
                     }
                 }
             }
-            val metaText = buildString {
-                append(category.shortLabel)
-                append(" · ")
-                append(source.shortLabel)
-                if (transaction.needsReview) append(" · Swipe → confirm")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = "${categoryInfo.shortLabel} · ${source.shortLabel}",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (source == PaymentSource.E_WALLET && !transaction.needsReview) {
+                        extraColors.eWalletTint
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (transaction.needsReview) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = extraColors.expenseCoralContainer
+                    ) {
+                        Text(
+                            text = "Unreviewed",
+                            style = BentoEyebrowStyle.copy(
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.1.sp
+                            ),
+                            color = extraColors.onExpenseCoralContainer,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                        )
+                    }
+                }
             }
-            Text(
-                text = metaText,
-                style = MaterialTheme.typography.bodySmall,
-                color = if (transaction.needsReview) {
-                    extraColors.expenseCoral
-                } else if (source == PaymentSource.E_WALLET) {
-                    extraColors.eWalletTint
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
 
         Column(
@@ -460,6 +601,8 @@ fun SwipeableTransactionRowCard(
     currencyCode: String,
     onClick: () -> Unit,
     onSwipeConfirm: (SpendingTransaction) -> Unit,
+    onSwipeDelete: ((SpendingTransaction) -> Unit)? = null,
+    categoryInfo: CategoryDisplayInfo = CategoryCatalog.resolve(transaction.category),
     modifier: Modifier = Modifier,
     dismissOutOnConfirm: Boolean = false,
     tripName: String? = null
@@ -475,6 +618,8 @@ fun SwipeableTransactionRowCard(
             currencyCode = currencyCode,
             onClick = onClick,
             onSwipeConfirm = onSwipeConfirm,
+            onSwipeDelete = onSwipeDelete,
+            categoryInfo = categoryInfo,
             showBottomDivider = false,
             dismissOutOnConfirm = dismissOutOnConfirm,
             tripName = tripName

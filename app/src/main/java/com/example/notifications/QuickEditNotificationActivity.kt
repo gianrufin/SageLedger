@@ -4,6 +4,9 @@ import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.scaleIn
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -26,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -53,6 +57,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -65,6 +70,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.core.CurrencyFormatter
 import com.example.core.configureAppCheck
 import com.example.data.model.AccentThemePalette
+import com.example.data.model.CategoryCatalog
+import com.example.data.model.CategoryDisplayInfo
 import com.example.data.model.SpendingCategory
 import com.example.data.model.SpendingTransaction
 import com.example.data.model.ThemeModePreference
@@ -72,6 +79,7 @@ import com.example.data.model.Trip
 import com.example.data.preferences.AppPreferencesStore
 import com.example.data.repository.LedgerRepository
 import com.example.ui.components.CrispCard
+import com.example.ui.components.LedgerMotion
 import com.example.ui.components.icon
 import com.example.ui.components.rememberLedgerHaptics
 import com.example.ui.theme.LocalLedgerExtraColors
@@ -158,15 +166,21 @@ private fun QuickEditFloatingOverlay(
 
     var isLoading by remember { mutableStateOf(true) }
     var isSaving by remember { mutableStateOf(false) }
+    var cardVisible by remember { mutableStateOf(false) }
     var transaction by remember { mutableStateOf<SpendingTransaction?>(null) }
     var trips by remember { mutableStateOf<List<Trip>>(emptyList()) }
+    var categories by remember { mutableStateOf(CategoryCatalog.defaultCategories()) }
     var homeCurrencyCode by remember { mutableStateOf("PHP") }
 
     var merchant by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf(SpendingCategory.OTHER) }
+    var selectedCategoryId by remember { mutableStateOf(SpendingCategory.OTHER.name) }
     var selectedTripId by remember { mutableStateOf<String?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(Unit) {
+        cardVisible = true
+    }
 
     LaunchedEffect(uid, transactionId) {
         val loadedTx = repository.getTransactionOnce(uid, transactionId)
@@ -177,14 +191,16 @@ private fun QuickEditFloatingOverlay(
             return@LaunchedEffect
         }
         val loadedTrips = repository.getTripsOnce(uid)
+        val loadedCategories = CategoryCatalog.merge(repository.getCategoriesOnce(uid))
         val currency = repository.getCurrencyOnce(uid)
 
         transaction = loadedTx
         trips = loadedTrips
+        categories = loadedCategories
         homeCurrencyCode = currency
         merchant = loadedTx.merchant
         amountText = String.format(Locale.US, "%.2f", loadedTx.amountCents / 100.0)
-        selectedCategory = loadedTx.categoryEnum
+        selectedCategoryId = CategoryCatalog.resolveFromList(loadedTx.category, loadedCategories).id
         selectedTripId = loadedTx.tripId?.takeIf { it.isNotBlank() }
         isLoading = false
     }
@@ -208,20 +224,25 @@ private fun QuickEditFloatingOverlay(
             .padding(horizontal = 16.dp, vertical = 20.dp),
         contentAlignment = Alignment.Center
     ) {
-        CrispCard(
-            shape = RoundedCornerShape(26.dp),
-            containerColor = MaterialTheme.colorScheme.surface,
-            borderColor = extraColors.hairlineBorder,
-            modifier = Modifier
-                .fillMaxWidth()
-                .widthIn(max = 440.dp)
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = {}
-                )
-                .testTag("quick_edit_floating_card")
+        AnimatedVisibility(
+            visible = cardVisible,
+            enter = fadeIn(animationSpec = LedgerMotion.StandardSpring) +
+                scaleIn(initialScale = 0.94f, animationSpec = LedgerMotion.StandardSpring)
         ) {
+            CrispCard(
+                shape = RoundedCornerShape(26.dp),
+                containerColor = MaterialTheme.colorScheme.surface,
+                borderColor = extraColors.hairlineBorder,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 440.dp)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .testTag("quick_edit_floating_card")
+            ) {
             if (isLoading || transaction == null) {
                 Box(
                     modifier = Modifier
@@ -369,21 +390,32 @@ private fun QuickEditFloatingOverlay(
                             horizontalArrangement = Arrangement.spacedBy(6.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            SpendingCategory.entries.forEach { cat ->
-                                val selected = selectedCategory == cat
+                            categories.forEach { cat ->
+                                val selected = selectedCategoryId == cat.id
                                 FilterChip(
                                     selected = selected,
                                     onClick = {
                                         haptics.tick()
-                                        selectedCategory = cat
+                                        selectedCategoryId = cat.id
                                     },
                                     label = { Text(cat.shortLabel) },
                                     leadingIcon = {
-                                        Icon(
-                                            imageVector = cat.icon(),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(16.dp)
-                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(7.dp)
+                                                    .clip(CircleShape)
+                                                    .background(cat.color)
+                                            )
+                                            Icon(
+                                                imageVector = cat.icon(),
+                                                contentDescription = null,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                        }
                                     }
                                 )
                             }
@@ -466,7 +498,7 @@ private fun QuickEditFloatingOverlay(
                                                 transactionId = tx.id,
                                                 merchant = cleanMerchant,
                                                 amountCents = cents,
-                                                category = selectedCategory,
+                                                categoryId = selectedCategoryId,
                                                 paymentSource = tx.paymentSourceEnum,
                                                 note = tx.note,
                                                 occurredAtMillis = tx.occurredAtMillis,
@@ -509,6 +541,7 @@ private fun QuickEditFloatingOverlay(
                     }
                 }
             }
+        }
         }
     }
 }

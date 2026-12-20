@@ -5,6 +5,8 @@ import com.example.R
 import com.example.core.OperationType
 import com.example.core.handleFirestoreError
 import com.example.data.model.CategoryBudget
+import com.example.data.model.CategoryCatalog
+import com.example.data.model.CustomCategory
 import com.example.data.model.MerchantRule
 import com.example.data.model.PaymentSource
 import com.example.data.model.RecurringPreset
@@ -172,6 +174,43 @@ class LedgerRepository(
             }
     }
 
+    fun observeCategories(userId: String): Flow<List<CustomCategory>> {
+        val path = "users/$userId/categories"
+        return db.collection("users").document(userId).collection("categories")
+            .whereEqualTo("userId", userId)
+            .snapshots()
+            .map { snapshot ->
+                snapshot.toObjects(
+                    CustomCategory::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                ).sortedBy { it.sortOrder }
+            }
+            .catch { error ->
+                logStreamErrorIfActive(error, OperationType.LIST, path, userId)
+                throw error
+            }
+    }
+
+    suspend fun getCategoriesOnce(userId: String): List<CustomCategory> {
+        val path = "users/$userId/categories"
+        return try {
+            requireActiveUid(userId)
+            db.collection("users").document(userId).collection("categories")
+                .whereEqualTo("userId", userId)
+                .get()
+                .await()
+                .toObjects(
+                    CustomCategory::class.java,
+                    DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+                )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.LIST, path)
+            emptyList()
+        }
+    }
+
     suspend fun getMerchantRulesOnce(userId: String): List<MerchantRule> {
         val path = "users/$userId/merchantRules"
         return try {
@@ -264,7 +303,7 @@ class LedgerRepository(
         userId: String,
         merchant: String,
         amountCents: Long,
-        category: SpendingCategory,
+        categoryId: String,
         paymentSource: PaymentSource,
         note: String = "",
         rawSnippet: String? = null,
@@ -283,6 +322,7 @@ class LedgerRepository(
             if (cleanTripId != null) {
                 require(VALID_DOC_ID_REGEX.matches(cleanTripId)) { "Invalid trip identifier." }
             }
+            val safeCategoryId = CategoryCatalog.sanitizeCategoryId(categoryId)
 
             val docRef = db.collection("users").document(uid)
                 .collection("transactions").document()
@@ -292,7 +332,7 @@ class LedgerRepository(
                 userId = uid,
                 merchant = cleanMerchant,
                 amountCents = amountCents,
-                category = category.name,
+                category = safeCategoryId,
                 paymentSource = paymentSource.name,
                 note = note.trim().take(300),
                 rawSnippet = rawSnippet?.trim()?.take(500)?.takeIf { it.isNotEmpty() },
@@ -310,12 +350,51 @@ class LedgerRepository(
         }
     }
 
+    suspend fun restoreTransaction(
+        userId: String,
+        transaction: SpendingTransaction
+    ): Result<String> {
+        var docPath = "users/$userId/transactions"
+        return try {
+            val uid = requireActiveUid(userId)
+            val cleanMerchant = transaction.merchant.trim().take(120)
+            require(cleanMerchant.isNotEmpty()) { "Merchant name is required." }
+            require(transaction.amountCents in 1L..1_000_000_000L) { "Invalid amount." }
+            val txCol = db.collection("users").document(uid).collection("transactions")
+            val docRef = if (transaction.id.isNotBlank() && VALID_DOC_ID_REGEX.matches(transaction.id)) {
+                txCol.document(transaction.id)
+            } else {
+                txCol.document()
+            }
+            docPath = docRef.path
+
+            val restored = transaction.copy(
+                id = docRef.id,
+                userId = uid,
+                merchant = cleanMerchant,
+                category = CategoryCatalog.sanitizeCategoryId(transaction.category),
+                paymentSource = PaymentSource.fromRaw(transaction.paymentSource).name,
+                note = transaction.note.trim().take(300),
+                rawSnippet = transaction.rawSnippet?.trim()?.take(500)?.takeIf { it.isNotEmpty() },
+                tripId = transaction.tripId?.trim()?.takeIf { it.isNotEmpty() && VALID_DOC_ID_REGEX.matches(it) },
+                occurredAtMillis = transaction.occurredAtMillis.takeIf { it > 0L } ?: System.currentTimeMillis()
+            )
+            docRef.set(restored.toCreateMap(uid)).await()
+            Result.success(docRef.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.CREATE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updateTransaction(
         userId: String,
         transactionId: String,
         merchant: String,
         amountCents: Long,
-        category: SpendingCategory,
+        categoryId: String,
         paymentSource: PaymentSource,
         note: String,
         occurredAtMillis: Long,
@@ -334,11 +413,12 @@ class LedgerRepository(
             if (cleanTripId != null) {
                 require(VALID_DOC_ID_REGEX.matches(cleanTripId)) { "Invalid trip identifier." }
             }
+            val safeCategoryId = CategoryCatalog.sanitizeCategoryId(categoryId)
 
             val updates = mapOf(
                 "merchant" to cleanMerchant,
                 "amountCents" to amountCents,
-                "category" to category.name,
+                "category" to safeCategoryId,
                 "paymentSource" to paymentSource.name,
                 "note" to note.trim().take(300),
                 "tripId" to (cleanTripId ?: FieldValue.delete()),
@@ -706,17 +786,164 @@ class LedgerRepository(
         }
     }
 
+    suspend fun upsertCustomCategory(
+        userId: String,
+        existingId: String?,
+        name: String,
+        shortLabel: String,
+        iconKey: String,
+        colorHex: String,
+        defaultBudgetCents: Long,
+        sortOrder: Int
+    ): Result<String> {
+        val cleanName = name.trim().take(40)
+        require(cleanName.isNotEmpty()) { "Category name is required." }
+        val cleanShort = shortLabel.trim().take(16).ifBlank { cleanName.take(12) }
+        val cleanIcon = iconKey.trim().replace(Regex("[^a-zA-Z0-9_]"), "_").take(40).ifBlank { "star" }
+        val cleanHex = CategoryCatalog.normalizeColorHex(colorHex)
+        val safeBudget = defaultBudgetCents.coerceIn(0L, 1_000_000_000L)
+        val safeSort = sortOrder.coerceIn(0, 10_000)
+
+        val targetId = existingId?.trim()?.takeIf { it.isNotBlank() }?.let { raw ->
+            CategoryCatalog.sanitizeCategoryId(raw)
+        } ?: CategoryCatalog.generateCustomCategoryId(cleanName)
+        val isBuiltInOverride = SpendingCategory.entries.any { it.name == targetId }
+        val docPath = "users/$userId/categories/$targetId"
+
+        return try {
+            val uid = requireActiveUid(userId)
+            val ref = db.collection("users").document(uid)
+                .collection("categories").document(targetId)
+            val snap = ref.get().await()
+            if (snap.exists()) {
+                ref.update(
+                    mapOf(
+                        "name" to cleanName,
+                        "shortLabel" to cleanShort,
+                        "iconKey" to cleanIcon,
+                        "colorHex" to cleanHex,
+                        "defaultBudgetCents" to safeBudget,
+                        "sortOrder" to safeSort,
+                        "updatedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+            } else {
+                val model = CustomCategory(
+                    id = targetId,
+                    userId = uid,
+                    name = cleanName,
+                    shortLabel = cleanShort,
+                    iconKey = cleanIcon,
+                    colorHex = cleanHex,
+                    defaultBudgetCents = safeBudget,
+                    builtInOverride = isBuiltInOverride,
+                    sortOrder = safeSort
+                )
+                ref.set(model.toCreateMap(uid)).await()
+            }
+            Result.success(targetId)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docPath)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteCategoryAndReassignToOther(
+        userId: String,
+        categoryId: String
+    ): Result<Unit> {
+        val safeCategoryId = CategoryCatalog.sanitizeCategoryId(categoryId)
+        val isBuiltIn = SpendingCategory.entries.any { it.name == safeCategoryId }
+        val docPath = "users/$userId/categories/$safeCategoryId"
+        return try {
+            val uid = requireActiveUid(userId)
+            val userDoc = db.collection("users").document(uid)
+
+            if (!isBuiltIn) {
+                val txMatches = userDoc.collection("transactions")
+                    .whereEqualTo("userId", uid)
+                    .whereEqualTo("category", safeCategoryId)
+                    .get()
+                    .await()
+                for (chunk in txMatches.documents.chunked(BATCH_WRITE_LIMIT)) {
+                    val batch = db.batch()
+                    chunk.forEach { doc ->
+                        batch.update(
+                            doc.reference,
+                            mapOf(
+                                "category" to SpendingCategory.OTHER.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    batch.commit().await()
+                }
+
+                val presetMatches = userDoc.collection("recurringPresets")
+                    .whereEqualTo("userId", uid)
+                    .whereEqualTo("category", safeCategoryId)
+                    .get()
+                    .await()
+                for (chunk in presetMatches.documents.chunked(BATCH_WRITE_LIMIT)) {
+                    val batch = db.batch()
+                    chunk.forEach { doc ->
+                        batch.update(
+                            doc.reference,
+                            mapOf(
+                                "category" to SpendingCategory.OTHER.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    batch.commit().await()
+                }
+
+                val ruleMatches = userDoc.collection("merchantRules")
+                    .whereEqualTo("userId", uid)
+                    .whereEqualTo("category", safeCategoryId)
+                    .get()
+                    .await()
+                for (chunk in ruleMatches.documents.chunked(BATCH_WRITE_LIMIT)) {
+                    val batch = db.batch()
+                    chunk.forEach { doc ->
+                        batch.update(
+                            doc.reference,
+                            mapOf(
+                                "category" to SpendingCategory.OTHER.name,
+                                "updatedAt" to FieldValue.serverTimestamp()
+                            )
+                        )
+                    }
+                    batch.commit().await()
+                }
+
+                userDoc.collection("budgets").document(safeCategoryId).delete().await()
+            }
+
+            userDoc.collection("categories").document(safeCategoryId).delete().await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docPath)
+            Result.failure(e)
+        }
+    }
+
     suspend fun upsertCategoryBudget(
         userId: String,
-        category: SpendingCategory,
+        categoryId: String,
         monthlyLimitCents: Long
     ): Result<Unit> {
-        val docPath = "users/$userId/budgets/${category.name}"
+        val safeCategoryId = CategoryCatalog.sanitizeCategoryId(categoryId)
+        val docPath = "users/$userId/budgets/$safeCategoryId"
         return try {
             val uid = requireActiveUid(userId)
             require(monthlyLimitCents in 0L..1_000_000_000L) { "Budget limit out of bounds." }
             val ref = db.collection("users").document(uid)
-                .collection("budgets").document(category.name)
+                .collection("budgets").document(safeCategoryId)
             val snap = ref.get().await()
             if (snap.exists()) {
                 ref.update(
@@ -729,7 +956,7 @@ class LedgerRepository(
                 ref.set(
                     mapOf(
                         "userId" to uid,
-                        "category" to category.name,
+                        "category" to safeCategoryId,
                         "monthlyLimitCents" to monthlyLimitCents,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
@@ -750,7 +977,7 @@ class LedgerRepository(
         label: String,
         merchant: String,
         amountCents: Long,
-        category: SpendingCategory,
+        categoryId: String,
         paymentSource: PaymentSource
     ): Result<Unit> {
         var docPath = "users/$userId/recurringPresets"
@@ -761,6 +988,7 @@ class LedgerRepository(
             require(cleanLabel.isNotEmpty()) { "Preset label is required." }
             require(cleanMerchant.isNotEmpty()) { "Merchant name is required." }
             require(amountCents in 1L..1_000_000_000L) { "Amount must be greater than zero." }
+            val safeCategoryId = CategoryCatalog.sanitizeCategoryId(categoryId)
 
             val docRef = db.collection("users").document(uid)
                 .collection("recurringPresets").document()
@@ -771,7 +999,7 @@ class LedgerRepository(
                     "label" to cleanLabel,
                     "merchant" to cleanMerchant,
                     "amountCents" to amountCents,
-                    "category" to category.name,
+                    "category" to safeCategoryId,
                     "paymentSource" to paymentSource.name,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -807,7 +1035,7 @@ class LedgerRepository(
     suspend fun upsertMerchantRule(
         userId: String,
         merchantKeyword: String,
-        category: SpendingCategory
+        categoryId: String
     ): Result<Unit> {
         val normalized = merchantKeyword.trim().lowercase(Locale.US).take(100)
         val docId = normalized.replace(Regex("[^a-z0-9_\\-]"), "_").take(120).ifBlank { "rule" }
@@ -815,6 +1043,7 @@ class LedgerRepository(
         return try {
             val uid = requireActiveUid(userId)
             require(normalized.isNotEmpty()) { "Keyword cannot be empty." }
+            val safeCategoryId = CategoryCatalog.sanitizeCategoryId(categoryId)
             val ref = db.collection("users").document(uid)
                 .collection("merchantRules").document(docId)
             val snap = ref.get().await()
@@ -822,7 +1051,7 @@ class LedgerRepository(
                 ref.update(
                     mapOf(
                         "merchantKeyword" to normalized,
-                        "category" to category.name,
+                        "category" to safeCategoryId,
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 ).await()
@@ -831,7 +1060,7 @@ class LedgerRepository(
                     mapOf(
                         "userId" to uid,
                         "merchantKeyword" to normalized,
-                        "category" to category.name,
+                        "category" to safeCategoryId,
                         "createdAt" to FieldValue.serverTimestamp(),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
@@ -954,7 +1183,7 @@ class LedgerRepository(
                         userId = uid,
                         merchant = cleanMerchant,
                         amountCents = tx.amountCents,
-                        category = SpendingCategory.fromRaw(tx.category).name,
+                        category = CategoryCatalog.sanitizeCategoryId(tx.category),
                         paymentSource = PaymentSource.fromRaw(tx.paymentSource).name,
                         note = tx.note.trim().take(300),
                         rawSnippet = tx.rawSnippet?.trim()?.take(500)?.takeIf { it.isNotEmpty() },
@@ -987,21 +1216,21 @@ class LedgerRepository(
                         CategoryBudget::class.java,
                         DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
                     ) ?: continue
-                    val cat = SpendingCategory.fromRaw(budget.category.ifBlank { doc.id })
-                    if (cat.name in existingBudgetIds) continue
+                    val catId = CategoryCatalog.sanitizeCategoryId(budget.category.ifBlank { doc.id })
+                    if (catId in existingBudgetIds) continue
                     val limitCents = budget.monthlyLimitCents.coerceIn(0L, 1_000_000_000L)
                     val targetRef = db.collection("users").document(uid)
-                        .collection("budgets").document(cat.name)
+                        .collection("budgets").document(catId)
                     pendingWrites.add(
                         targetRef to mapOf(
                             "userId" to uid,
-                            "category" to cat.name,
+                            "category" to catId,
                             "monthlyLimitCents" to limitCents,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
-                    existingBudgetIds.add(cat.name)
+                    existingBudgetIds.add(catId)
                 }
             }
 
@@ -1039,7 +1268,7 @@ class LedgerRepository(
                             "label" to cleanLabel,
                             "merchant" to cleanMerchant,
                             "amountCents" to preset.amountCents,
-                            "category" to preset.categoryEnum.name,
+                            "category" to CategoryCatalog.sanitizeCategoryId(preset.category),
                             "paymentSource" to preset.paymentSourceEnum.name,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
@@ -1082,7 +1311,7 @@ class LedgerRepository(
                         targetRef to mapOf(
                             "userId" to uid,
                             "merchantKeyword" to keyword,
-                            "category" to rule.categoryEnum.name,
+                            "category" to CategoryCatalog.sanitizeCategoryId(rule.category),
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
                         )

@@ -12,6 +12,8 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -25,6 +27,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -69,11 +72,21 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
 import com.example.core.CurrencyFormatter
 import com.example.data.model.AccentThemePalette
+import com.example.data.model.CategoryCatalog
 import com.example.data.model.SpendingCategory
 import com.example.data.model.ThemeModePreference
+import androidx.compose.runtime.rememberCoroutineScope
+import com.example.notifications.CaptureDiagnosticStatus
+import com.example.notifications.CaptureHealthStore
+import com.example.notifications.DiagnosticEntry
 import com.example.notifications.SpendingAlertNotifier
 import com.example.notifications.TransactionNotificationListenerService
+import com.example.ui.components.CaptureDiagnosticsSheet
+import com.example.ui.components.CaptureHealthStatusPill
 import com.example.ui.components.CrispCard
+import com.example.ui.components.EntranceStagger
+import com.example.ui.components.OemBatteryGuideSheet
+import com.example.ui.components.rememberCaptureHealthSnapshot
 import com.example.ui.components.rememberLedgerHaptics
 import com.example.ui.theme.LocalLedgerExtraColors
 import com.example.ui.theme.MonoCodeStyle
@@ -82,8 +95,10 @@ import com.example.ui.viewmodel.DashboardSnapshot
 import com.example.ui.viewmodel.UiState
 import com.google.firebase.Firebase
 import com.google.firebase.auth.auth
+import kotlinx.coroutines.launch
 import kotlin.math.roundToLong
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     state: UiState<DashboardSnapshot>,
@@ -94,44 +109,35 @@ fun SettingsScreen(
     privacyMasked: Boolean,
     onSetPrivacyMask: (Boolean) -> Unit,
     onSaveFinanceSettings: (incomeCents: Long, budgetCents: Long, currency: String, githubRepo: String) -> Unit,
-    onSaveMerchantRule: (keyword: String, category: SpendingCategory) -> Unit,
+    onSaveMerchantRule: (keyword: String, categoryId: String) -> Unit,
     onDeleteMerchantRule: (String) -> Unit,
     onCheckGitHubUpdate: (repo: String) -> Unit,
     onRestoreLegacyRecords: () -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     onSignOut: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val lifecycleOwner = LocalLifecycleOwner.current
+    val scope = rememberCoroutineScope()
     val extraColors = LocalLedgerExtraColors.current
     val haptics = rememberLedgerHaptics()
     val currentUser = Firebase.auth.currentUser
+    val captureHealth = rememberCaptureHealthSnapshot()
+    val healthStore = remember(context) { CaptureHealthStore.getInstance(context) }
 
-    var listenerEnabled by remember {
-        mutableStateOf(TransactionNotificationListenerService.isNotificationAccessEnabled(context))
-    }
-    var postNotifGranted by remember {
-        mutableStateOf(SpendingAlertNotifier.hasPostPermission(context))
-    }
+    val listenerEnabled = captureHealth.isAccessEnabled
+    val postNotifGranted = captureHealth.postNotifGranted
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-        onResult = { granted -> postNotifGranted = granted }
-    )
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                listenerEnabled = TransactionNotificationListenerService.isNotificationAccessEnabled(context)
-                postNotifGranted = SpendingAlertNotifier.hasPostPermission(context)
-            }
+        onResult = { granted ->
+            if (granted) onShowMessage("Confirmation popups enabled.")
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
-    }
+    )
 
     val snapshot = (state as? UiState.Success)?.data
     val settings = snapshot?.settings
+    val categories = snapshot?.categories ?: CategoryCatalog.defaultCategories()
 
     var incomeInput by remember(settings) {
         mutableStateOf(
@@ -152,15 +158,20 @@ fun SettingsScreen(
 
     var showAddRuleDialog by remember { mutableStateOf(false) }
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
+    var showCaptureDiagnosticsSheet by remember { mutableStateOf(false) }
+    var showBatteryGuideSheet by remember { mutableStateOf(false) }
 
     if (showAddRuleDialog) {
         var keyword by remember { mutableStateOf("") }
-        var ruleCategory by remember { mutableStateOf(SpendingCategory.FOOD) }
+        var ruleCategoryId by remember { mutableStateOf(SpendingCategory.FOOD.name) }
         AlertDialog(
             onDismissRequest = { showAddRuleDialog = false },
             title = { Text("Add Store Rule") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    modifier = Modifier.verticalScroll(rememberScrollState())
+                ) {
                     OutlinedTextField(
                         value = keyword,
                         onValueChange = { keyword = it.take(100) },
@@ -169,14 +180,14 @@ fun SettingsScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        SpendingCategory.entries.forEach { cat ->
+                        categories.forEach { cat ->
                             FilterChip(
-                                selected = ruleCategory == cat,
-                                onClick = { ruleCategory = cat },
+                                selected = ruleCategoryId == cat.id,
+                                onClick = { ruleCategoryId = cat.id },
                                 label = { Text(cat.shortLabel) }
                             )
                         }
@@ -188,7 +199,7 @@ fun SettingsScreen(
                     onClick = {
                         if (keyword.isNotBlank()) {
                             haptics.confirm()
-                            onSaveMerchantRule(keyword, ruleCategory)
+                            onSaveMerchantRule(keyword, ruleCategoryId)
                             showAddRuleDialog = false
                         }
                     }
@@ -259,6 +270,80 @@ fun SettingsScreen(
                 }
             },
             modifier = Modifier.testTag("version_diagnostics_dialog")
+        )
+    }
+
+    if (showCaptureDiagnosticsSheet) {
+        CaptureDiagnosticsSheet(
+            snapshot = captureHealth,
+            currencyCode = selectedCurrency,
+            merchantRules = snapshot?.merchantRules.orEmpty(),
+            categories = categories,
+            onReconnect = {
+                TransactionNotificationListenerService.requestRebindIfNeeded(context, force = true)
+                onShowMessage("Reconnecting auto-capture listener...")
+            },
+            onScanActive = {
+                scope.launch {
+                    val result = TransactionNotificationListenerService.scanActiveNotificationsNow(context)
+                    onShowMessage(
+                        when {
+                            !result.listenerConnected -> "Listener paused — reconnecting now."
+                            result.savedCount > 0 -> "Found ${result.savedCount} missed purchase${if (result.savedCount == 1) "" else "s"}!"
+                            result.queuedCount > 0 -> "Queued ${result.queuedCount} alert${if (result.queuedCount == 1) "" else "s"} for sync."
+                            result.duplicateCount > 0 -> "All active payment alerts are already logged."
+                            else -> "No unread payment alerts found."
+                        }
+                    )
+                }
+            },
+            onRetryQueue = {
+                scope.launch {
+                    val count = TransactionNotificationListenerService.flushPendingQueue(context)
+                    onShowMessage(
+                        if (count > 0) "Synced $count queued alert${if (count == 1) "" else "s"}!"
+                        else "No queued alerts could be synced right now."
+                    )
+                }
+            },
+            onSendTestAlert = {
+                val sent = SpendingAlertNotifier.showTestPurchaseAlert(context, selectedCurrency)
+                scope.launch {
+                    healthStore.appendDiagnostic(
+                        DiagnosticEntry(
+                            sourceLabel = "Test Tool",
+                            status = if (sent) CaptureDiagnosticStatus.TEST else CaptureDiagnosticStatus.ERROR,
+                            summary = if (sent) "Sent test alert popup" else "Notification permission blocked",
+                            reason = if (sent) "Check your notification shade" else "Grant alert permission first"
+                        )
+                    )
+                }
+                onShowMessage(
+                    if (sent) "Test alert sent — check your notification shade."
+                    else "Allow confirmation popups first."
+                )
+            },
+            onClearLogs = {
+                scope.launch {
+                    healthStore.clearDiagnostics()
+                    onShowMessage("Capture log cleared.")
+                }
+            },
+            onOpenBatteryGuide = {
+                showCaptureDiagnosticsSheet = false
+                showBatteryGuideSheet = true
+            },
+            onOpenListenerSettings = {
+                CaptureHealthStore.openNotificationListenerSettings(context)
+            },
+            onDismiss = { showCaptureDiagnosticsSheet = false }
+        )
+    }
+
+    if (showBatteryGuideSheet) {
+        OemBatteryGuideSheet(
+            isBatteryUnrestricted = captureHealth.isBatteryUnrestricted,
+            onDismiss = { showBatteryGuideSheet = false }
         )
     }
 
@@ -552,46 +637,80 @@ fun SettingsScreen(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Notification Listener",
+                                text = "Capture Status",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = if (listenerEnabled) "Active for E-Wallet, GPay, bank, and SMS alerts" else "Off — tap to enable in system settings",
+                                text = when {
+                                    !listenerEnabled -> "Permission off — tap Manage to enable"
+                                    !captureHealth.isBound -> "Permission on, but paused by phone"
+                                    !captureHealth.isBatteryUnrestricted -> "Live — battery optimization may sleep it"
+                                    else -> "Listening for GCash, Maya, bank & SMS alerts"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
+                        CaptureHealthStatusPill(
+                            snapshot = captureHealth,
+                            onClick = { showCaptureDiagnosticsSheet = true }
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
                         OutlinedButton(
-                            onClick = {
-                                val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                                runCatching { context.startActivity(intent) }
-                            }
+                            onClick = { CaptureHealthStore.openNotificationListenerSettings(context) },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                         ) {
-                            Text(if (listenerEnabled) "Manage" else "Enable")
+                            Text(if (listenerEnabled) "Listener Access" else "Enable Access")
+                        }
+                        OutlinedButton(
+                            onClick = { showCaptureDiagnosticsSheet = true },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("settings_open_diagnostics_button")
+                        ) {
+                            Text("Diagnostics & Test")
+                        }
+                        OutlinedButton(
+                            onClick = { showBatteryGuideSheet = true },
+                            shape = RoundedCornerShape(50),
+                            modifier = Modifier
+                                .defaultMinSize(minHeight = 48.dp)
+                                .testTag("settings_open_battery_guide_button")
+                        ) {
+                            Text("Battery & Sleep Guide")
                         }
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Confirmation Popups",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = if (postNotifGranted) "Enabled with Confirm & Quick Edit actions" else "Required for purchase confirmation alerts",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (!postNotifGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    if (!postNotifGranted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Confirmation Popups",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Required for Confirm, Quick Edit & Delete buttons",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
                             OutlinedButton(
-                                onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                                onClick = { permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
+                                modifier = Modifier.defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Text("Grant")
                             }
@@ -629,6 +748,7 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    val resolvedCat = CategoryCatalog.resolveFromList(rule.category, categories)
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text(
                                             text = rule.merchantKeyword,
@@ -636,7 +756,7 @@ fun SettingsScreen(
                                             color = MaterialTheme.colorScheme.onSurface
                                         )
                                         Text(
-                                            text = rule.categoryEnum.displayName,
+                                            text = resolvedCat.displayName,
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -741,22 +861,24 @@ private fun SectionCard(
     title: String,
     content: @Composable () -> Unit
 ) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = title.uppercase(java.util.Locale.getDefault()),
-            style = MonoCodeStyle.copy(fontSize = 10.5.sp, letterSpacing = 0.85.sp),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = Modifier.padding(horizontal = 4.dp)
-        )
-        CrispCard(
-            shape = RoundedCornerShape(22.dp),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+    EntranceStagger {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = title.uppercase(java.util.Locale.getDefault()),
+                style = MonoCodeStyle.copy(fontSize = 10.5.sp, letterSpacing = 0.85.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            CrispCard(
+                shape = RoundedCornerShape(22.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                content()
+                Column(
+                    modifier = Modifier.padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    content()
+                }
             }
         }
     }

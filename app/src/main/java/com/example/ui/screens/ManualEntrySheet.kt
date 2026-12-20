@@ -1,9 +1,13 @@
 package com.example.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -13,10 +17,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoFixHigh
+import androidx.compose.material.icons.rounded.CallSplit
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.FlightTakeoff
 import androidx.compose.material3.AlertDialog
@@ -31,6 +39,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -38,18 +47,23 @@ import androidx.compose.material3.rememberDatePickerState
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.core.CurrencyFormatter
 import com.example.core.LedgerAnalytics
+import com.example.data.model.CategoryCatalog
+import com.example.data.model.CategoryDisplayInfo
 import com.example.data.model.MerchantRule
 import com.example.data.model.PaymentSource
 import com.example.data.model.SpendingCategory
@@ -57,27 +71,29 @@ import com.example.data.model.SpendingTransaction
 import com.example.data.model.Trip
 import com.example.ui.components.icon
 import com.example.ui.components.rememberLedgerHaptics
+import java.util.Locale
 import kotlin.math.roundToLong
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ManualEntrySheet(
     editingTransaction: SpendingTransaction?,
     currencyCode: String,
     merchantRules: List<MerchantRule>,
+    categories: List<CategoryDisplayInfo> = CategoryCatalog.defaultCategories(),
     trips: List<Trip> = emptyList(),
     defaultTripId: String? = null,
-    onSuggestCategory: (merchant: String, snippet: String?, onResult: (SpendingCategory) -> Unit) -> Unit,
+    onSuggestCategory: (merchant: String, snippet: String?, onResult: (String) -> Unit) -> Unit,
     onParseSnippet: (
         snippet: String,
-        onParsed: (merchant: String, amountCents: Long, source: PaymentSource, category: SpendingCategory) -> Unit,
+        onParsed: (merchant: String, amountCents: Long, source: PaymentSource, categoryId: String) -> Unit,
         onUnrecognized: () -> Unit
     ) -> Unit,
     onSave: (
         existingId: String?,
         merchant: String,
         amountCents: Long,
-        category: SpendingCategory,
+        categoryId: String,
         paymentSource: PaymentSource,
         note: String,
         rawSnippet: String?,
@@ -90,17 +106,24 @@ fun ManualEntrySheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val haptics = rememberLedgerHaptics()
+
+    var activeEditingTx by remember(editingTransaction) { mutableStateOf(editingTransaction) }
+    var isDuplicating by remember(editingTransaction) { mutableStateOf(false) }
+
     val initialAmountStr = remember(editingTransaction) {
         editingTransaction?.let {
-            String.format(java.util.Locale.US, "%.2f", it.amountCents / 100.0)
+            String.format(Locale.US, "%.2f", it.amountCents / 100.0)
         }.orEmpty()
+    }
+    val initialCategoryId = remember(editingTransaction) {
+        CategoryCatalog.sanitizeCategoryId(
+            editingTransaction?.category ?: SpendingCategory.FOOD.name
+        )
     }
 
     var merchant by remember(editingTransaction) { mutableStateOf(editingTransaction?.merchant.orEmpty()) }
     var amountText by remember(editingTransaction) { mutableStateOf(initialAmountStr) }
-    var selectedCategory by remember(editingTransaction) {
-        mutableStateOf(editingTransaction?.categoryEnum ?: SpendingCategory.FOOD)
-    }
+    var selectedCategoryId by remember(editingTransaction) { mutableStateOf(initialCategoryId) }
     var selectedSource by remember(editingTransaction) {
         mutableStateOf(editingTransaction?.paymentSourceEnum ?: PaymentSource.CASH)
     }
@@ -119,6 +142,14 @@ fun ManualEntrySheet(
         mutableLongStateOf(editingTransaction?.occurredAtMillis ?: System.currentTimeMillis())
     }
     var rememberRule by remember(editingTransaction) { mutableStateOf(false) }
+    var userTouchedRuleSwitch by remember(editingTransaction) { mutableStateOf(false) }
+
+    var showSplitBar by remember(editingTransaction) { mutableStateOf(false) }
+    var splitDivisor by remember(editingTransaction) { mutableIntStateOf(1) }
+    var preSplitBaseCents by remember(editingTransaction) {
+        mutableStateOf(editingTransaction?.amountCents)
+    }
+
     var showSmsPasteBox by remember { mutableStateOf(false) }
     var smsPasteInput by remember { mutableStateOf("") }
     var validationError by remember { mutableStateOf<String?>(null) }
@@ -127,6 +158,45 @@ fun ManualEntrySheet(
     val activeCurrencyCode = remember(selectedTripId, trips, currencyCode) {
         selectedTripId?.let { id -> trips.firstOrNull { it.id == id }?.currencyCode } ?: currencyCode
     }
+
+    val applyCategorySelection: (String) -> Unit = { nextCategoryId ->
+        val sanitized = CategoryCatalog.sanitizeCategoryId(nextCategoryId)
+        selectedCategoryId = sanitized
+        if (activeEditingTx != null && !userTouchedRuleSwitch) {
+            rememberRule = sanitized != initialCategoryId
+        }
+    }
+
+    val applySplit: (Int) -> Unit = { divisor ->
+        val currentTypedCents = amountText.toDoubleOrNull()?.let { (it * 100.0).roundToLong() } ?: 0L
+        val baseCents = preSplitBaseCents ?: currentTypedCents.takeIf { it > 0L }
+        if (baseCents != null && baseCents > 0L) {
+            if (preSplitBaseCents == null) {
+                preSplitBaseCents = baseCents
+            }
+            splitDivisor = divisor
+            val divided = if (divisor <= 1) {
+                baseCents
+            } else {
+                ((baseCents + divisor / 2L) / divisor.toLong()).coerceAtLeast(1L)
+            }
+            amountText = String.format(Locale.US, "%.2f", divided / 100.0)
+            val cleanedNote = note
+                .replace(Regex("(?:\\s*•\\s*)?Split ÷\\d+"), "")
+                .trim()
+            note = if (divisor > 1) {
+                if (cleanedNote.isEmpty()) "Split ÷$divisor" else "$cleanedNote • Split ÷$divisor"
+            } else {
+                cleanedNote
+            }.take(300)
+            validationError = null
+        }
+    }
+
+    val autoRuleActive = activeEditingTx != null &&
+        selectedCategoryId != initialCategoryId &&
+        rememberRule &&
+        merchant.isNotBlank()
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -148,12 +218,17 @@ fun ManualEntrySheet(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = if (editingTransaction == null) "Record Purchase or Cash" else "Review Purchase",
+                    text = when {
+                        activeEditingTx != null -> "Review Purchase"
+                        isDuplicating -> "Duplicate Purchase"
+                        else -> "Record Purchase or Cash"
+                    },
                     style = MaterialTheme.typography.headlineSmall,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (editingTransaction == null) {
+                    val currentEditing = activeEditingTx
+                    if (currentEditing == null) {
                         TextButton(
                             onClick = { showSmsPasteBox = !showSmsPasteBox },
                             modifier = Modifier.testTag("toggle_paste_alert_button")
@@ -164,7 +239,7 @@ fun ManualEntrySheet(
                         IconButton(
                             onClick = {
                                 haptics.tick()
-                                onDelete(editingTransaction.id)
+                                onDelete(currentEditing.id)
                                 onDismiss()
                             },
                             modifier = Modifier.testTag("delete_transaction_button")
@@ -175,6 +250,101 @@ fun ManualEntrySheet(
                                 tint = MaterialTheme.colorScheme.error
                             )
                         }
+                    }
+                }
+            }
+
+            AnimatedVisibility(visible = isDuplicating && activeEditingTx == null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "Duplicating as a new entry for right now",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            if (activeEditingTx != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tick()
+                            activeEditingTx = null
+                            isDuplicating = true
+                            occurredAtMillis = System.currentTimeMillis()
+                            rawSnippet = ""
+                            userTouchedRuleSwitch = false
+                            rememberRule = false
+                        },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("duplicate_transaction_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ContentCopy,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text("Duplicate")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            haptics.tick()
+                            showSplitBar = !showSplitBar
+                        },
+                        shape = RoundedCornerShape(50),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("split_transaction_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.CallSplit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text(if (showSplitBar) "Hide Split" else "Split Bill")
+                    }
+                }
+
+                AnimatedVisibility(visible = showSplitBar) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        listOf(2, 3, 4, 5).forEach { divisor ->
+                            FilterChip(
+                                selected = splitDivisor == divisor,
+                                onClick = {
+                                    haptics.tick()
+                                    applySplit(divisor)
+                                },
+                                label = { Text("÷$divisor") },
+                                modifier = Modifier.testTag("split_divisor_$divisor")
+                            )
+                        }
+                        FilterChip(
+                            selected = splitDivisor == 1,
+                            onClick = {
+                                haptics.tick()
+                                applySplit(1)
+                            },
+                            label = { Text("Full") },
+                            modifier = Modifier.testTag("split_divisor_1")
+                        )
                     }
                 }
             }
@@ -196,11 +366,13 @@ fun ManualEntrySheet(
                         onClick = {
                             onParseSnippet(
                                 smsPasteInput,
-                                { m, cents, src, cat ->
+                                { m, cents, src, catId ->
                                     merchant = m
-                                    amountText = String.format(java.util.Locale.US, "%.2f", cents / 100.0)
+                                    amountText = String.format(Locale.US, "%.2f", cents / 100.0)
+                                    preSplitBaseCents = cents
+                                    splitDivisor = 1
                                     selectedSource = src
-                                    selectedCategory = cat
+                                    applyCategorySelection(catId)
                                     rawSnippet = smsPasteInput
                                     validationError = null
                                     showSmsPasteBox = false
@@ -224,6 +396,8 @@ fun ManualEntrySheet(
                     val filtered = input.filter { it.isDigit() || it == '.' }
                     if (filtered.count { it == '.' } <= 1) {
                         amountText = filtered
+                        splitDivisor = 1
+                        preSplitBaseCents = filtered.toDoubleOrNull()?.let { (it * 100.0).roundToLong() }
                     }
                 },
                 label = { Text("Amount (${CurrencyFormatter.symbolFor(activeCurrencyCode)} $activeCurrencyCode)") },
@@ -246,8 +420,8 @@ fun ManualEntrySheet(
                     if (merchant.isNotBlank()) {
                         IconButton(
                             onClick = {
-                                onSuggestCategory(merchant, rawSnippet.ifBlank { null }) { cat ->
-                                    selectedCategory = cat
+                                onSuggestCategory(merchant, rawSnippet.ifBlank { null }) { catId ->
+                                    applyCategorySelection(catId)
                                 }
                             }
                         ) {
@@ -280,7 +454,10 @@ fun ManualEntrySheet(
                     PaymentSource.entries.forEach { source ->
                         FilterChip(
                             selected = selectedSource == source,
-                            onClick = { selectedSource = source },
+                            onClick = {
+                                haptics.tick()
+                                selectedSource = source
+                            },
                             label = { Text(source.displayName) },
                             leadingIcon = {
                                 Icon(
@@ -294,30 +471,45 @@ fun ManualEntrySheet(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = "Category",
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    SpendingCategory.entries.forEach { cat ->
+                    categories.forEach { cat ->
+                        val isSelected = selectedCategoryId == cat.id
                         FilterChip(
-                            selected = selectedCategory == cat,
-                            onClick = { selectedCategory = cat },
+                            selected = isSelected,
+                            onClick = {
+                                haptics.tick()
+                                applyCategorySelection(cat.id)
+                            },
                             label = { Text(cat.shortLabel) },
                             leadingIcon = {
-                                Icon(
-                                    imageVector = cat.icon(),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(8.dp)
+                                            .clip(CircleShape)
+                                            .background(cat.color)
+                                    )
+                                    Icon(
+                                        imageVector = cat.icon(),
+                                        contentDescription = null,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            },
+                            modifier = Modifier.testTag("manual_category_chip_${cat.id}")
                         )
                     }
                 }
@@ -395,18 +587,32 @@ fun ManualEntrySheet(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Remember store category",
-                        style = MaterialTheme.typography.bodyMedium,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = if (autoRuleActive) FontWeight.SemiBold else FontWeight.Normal
+                        ),
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "Auto-assign future alerts from this store",
+                        text = if (autoRuleActive) {
+                            "Auto-updates store rule for ${merchant.trim()}"
+                        } else {
+                            "Auto-assign future alerts from this store"
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (autoRuleActive) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
                 Switch(
                     checked = rememberRule,
-                    onCheckedChange = { rememberRule = it }
+                    onCheckedChange = {
+                        userTouchedRuleSwitch = true
+                        rememberRule = it
+                    },
+                    modifier = Modifier.testTag("remember_store_rule_switch")
                 )
             }
 
@@ -429,10 +635,10 @@ fun ManualEntrySheet(
                         else -> {
                             haptics.confirm()
                             onSave(
-                                editingTransaction?.id,
+                                activeEditingTx?.id,
                                 cleanMerchant,
                                 cents,
-                                selectedCategory,
+                                selectedCategoryId,
                                 selectedSource,
                                 note.trim(),
                                 rawSnippet.trim().takeIf { it.isNotEmpty() },
@@ -444,14 +650,14 @@ fun ManualEntrySheet(
                         }
                     }
                 },
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(50),
+                shape = RoundedCornerShape(50),
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(54.dp)
                     .testTag("save_transaction_button")
             ) {
                 Text(
-                    text = if (editingTransaction == null) "Save Spending" else "Confirm & Update",
+                    text = if (activeEditingTx == null) "Save Spending" else "Confirm & Update",
                     style = MaterialTheme.typography.titleMedium
                 )
             }
@@ -483,16 +689,20 @@ fun ManualEntrySheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddRecurringPresetDialog(
     currencyCode: String,
-    onSave: (label: String, merchant: String, amountCents: Long, category: SpendingCategory, source: PaymentSource) -> Unit,
+    categories: List<CategoryDisplayInfo> = CategoryCatalog.defaultCategories(),
+    onSave: (label: String, merchant: String, amountCents: Long, categoryId: String, source: PaymentSource) -> Unit,
     onDismiss: () -> Unit
 ) {
     var label by remember { mutableStateOf("") }
     var merchant by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf(SpendingCategory.FOOD) }
+    var categoryId by remember(categories) {
+        mutableStateOf(categories.firstOrNull()?.id ?: SpendingCategory.FOOD.name)
+    }
     var source by remember { mutableStateOf(PaymentSource.GOOGLE_PAY) }
     var errorText by remember { mutableStateOf<String?>(null) }
 
@@ -531,15 +741,22 @@ fun AddRecurringPresetDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    SpendingCategory.entries.forEach { cat ->
+                    categories.forEach { cat ->
                         FilterChip(
-                            selected = category == cat,
-                            onClick = { category = cat },
-                            label = { Text(cat.shortLabel) }
+                            selected = categoryId == cat.id,
+                            onClick = { categoryId = cat.id },
+                            label = { Text(cat.shortLabel) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = cat.icon(),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
                         )
                     }
                 }
@@ -573,7 +790,7 @@ fun AddRecurringPresetDialog(
                         merchant.isBlank() -> errorText = "Enter a store name."
                         cents <= 0L -> errorText = "Enter a valid amount."
                         else -> {
-                            onSave(label.trim(), merchant.trim(), cents, category, source)
+                            onSave(label.trim(), merchant.trim(), cents, categoryId, source)
                             onDismiss()
                         }
                     }

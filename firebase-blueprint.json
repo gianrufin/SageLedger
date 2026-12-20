@@ -10,7 +10,10 @@
         "amountCents": { "type": "integer", "description": "Transaction amount in minor currency units (cents)." },
         "category": {
           "type": "string",
-          "enum": ["FOOD", "GROCERIES", "TRANSPORT_FUEL", "CONVENIENCE", "GADGETS", "UTILITIES", "SHOPPING", "OTHER"]
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Built-in or custom spending category ID."
         },
         "paymentSource": {
           "type": "string",
@@ -25,6 +28,24 @@
         "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp (FieldValue.serverTimestamp())." }
       },
       "required": ["userId", "merchant", "amountCents", "category", "paymentSource", "note", "occurredAtMillis", "needsReview", "createdAt", "updatedAt"]
+    },
+    "Category": {
+      "title": "Category",
+      "description": "User-defined custom expense category or customized override of a built-in category.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 40 },
+        "shortLabel": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "iconKey": { "type": "string", "minLength": 1, "maxLength": 40, "pattern": "^[a-zA-Z0-9_]+$" },
+        "colorHex": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "defaultBudgetCents": { "type": "integer" },
+        "builtInOverride": { "type": "boolean" },
+        "sortOrder": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "shortLabel", "iconKey", "colorHex", "defaultBudgetCents", "builtInOverride", "sortOrder", "createdAt", "updatedAt"]
     },
     "Trip": {
       "title": "Trip",
@@ -52,7 +73,9 @@
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "category": {
           "type": "string",
-          "enum": ["FOOD", "GROCERIES", "TRANSPORT_FUEL", "CONVENIENCE", "GADGETS", "UTILITIES", "SHOPPING", "OTHER"]
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "monthlyLimitCents": { "type": "integer" },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -71,7 +94,9 @@
         "amountCents": { "type": "integer" },
         "category": {
           "type": "string",
-          "enum": ["FOOD", "GROCERIES", "TRANSPORT_FUEL", "CONVENIENCE", "GADGETS", "UTILITIES", "SHOPPING", "OTHER"]
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "paymentSource": {
           "type": "string",
@@ -91,7 +116,9 @@
         "merchantKeyword": { "type": "string", "minLength": 1, "maxLength": 100 },
         "category": {
           "type": "string",
-          "enum": ["FOOD", "GROCERIES", "TRANSPORT_FUEL", "CONVENIENCE", "GADGETS", "UTILITIES", "SHOPPING", "OTHER"]
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
@@ -119,6 +146,10 @@
     "/users/{userId}/transactions/{transactionId}": {
       "schema": { "$ref": "#/entities/Transaction" },
       "description": "User-isolated spending transaction records."
+    },
+    "/users/{userId}/categories/{categoryId}": {
+      "schema": { "$ref": "#/entities/Category" },
+      "description": "User-isolated custom expense categories and built-in overrides."
     },
     "/users/{userId}/trips/{tripId}": {
       "schema": { "$ref": "#/entities/Trip" },

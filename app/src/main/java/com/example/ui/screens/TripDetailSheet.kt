@@ -64,6 +64,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.CurrencyFormatter
 import com.example.core.LedgerAnalytics
+import com.example.data.model.CategoryCatalog
+import com.example.data.model.CategoryDisplayInfo
 import com.example.data.model.PaymentSource
 import com.example.data.model.SpendingTransaction
 import com.example.data.model.Trip
@@ -89,12 +91,14 @@ fun TripDetailSheet(
     allTransactions: List<SpendingTransaction>,
     allTrips: List<Trip>,
     homeCurrencyCode: String,
+    categories: List<CategoryDisplayInfo> = CategoryCatalog.defaultCategories(),
     onSetActive: (Boolean) -> Unit,
     onEditTrip: () -> Unit,
     onDeleteTrip: () -> Unit,
     onLogExpense: () -> Unit,
     onTransactionClick: (SpendingTransaction) -> Unit,
     onConfirmTransaction: (SpendingTransaction) -> Unit,
+    onSwipeDeleteTransaction: ((SpendingTransaction) -> Unit)? = null,
     onBulkAssign: (selectedIds: List<String>, assignToTrip: Boolean) -> Unit,
     onExportCsv: (TripSummary) -> Unit = {},
     onDismiss: () -> Unit
@@ -148,6 +152,7 @@ fun TripDetailSheet(
             trip = trip,
             allTransactions = allTransactions,
             allTrips = allTrips,
+            categories = categories,
             homeCurrencyCode = homeCurrencyCode,
             onAssign = { ids ->
                 haptics.confirm()
@@ -495,14 +500,14 @@ fun TripDetailSheet(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
                                         Icon(
-                                            imageVector = item.category.icon(),
+                                            imageVector = item.categoryInfo.icon(),
                                             contentDescription = null,
-                                            tint = item.category.chartColor,
+                                            tint = item.categoryInfo.color,
                                             modifier = Modifier.size(18.dp)
                                         )
                                         Column {
                                             Text(
-                                                text = item.category.displayName,
+                                                text = item.categoryInfo.displayName,
                                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                                                 color = MaterialTheme.colorScheme.onSurface
                                             )
@@ -640,10 +645,17 @@ fun TripDetailSheet(
                             LedgerTransactionRow(
                                 transaction = tx,
                                 currencyCode = tripCurrency,
+                                categoryInfo = CategoryCatalog.resolveFromList(tx.category, categories),
                                 onClick = { onTransactionClick(tx) },
                                 onSwipeConfirm = { confirmed ->
                                     haptics.confirm()
                                     onConfirmTransaction(confirmed)
+                                },
+                                onSwipeDelete = onSwipeDeleteTransaction?.let { deleter ->
+                                    { deleted ->
+                                        haptics.tick()
+                                        deleter(deleted)
+                                    }
                                 },
                                 showBottomDivider = idx < summary.transactions.lastIndex
                             )
@@ -660,6 +672,7 @@ private fun BulkAssignTransactionsDialog(
     trip: Trip,
     allTransactions: List<SpendingTransaction>,
     allTrips: List<Trip>,
+    categories: List<CategoryDisplayInfo>,
     homeCurrencyCode: String,
     onAssign: (List<String>) -> Unit,
     onDetach: (List<String>) -> Unit,
@@ -671,7 +684,7 @@ private fun BulkAssignTransactionsDialog(
     var search by remember { mutableStateOf("") }
     var filterByTripDates by remember(trip) { mutableStateOf(trip.startDateMillis > 0L) }
 
-    val filtered = remember(allTransactions, search, filterByTripDates, trip) {
+    val filtered = remember(allTransactions, search, filterByTripDates, trip, categories) {
         val q = search.trim().lowercase(Locale.US)
         val startBound = LedgerAnalytics.normalizeDayStart(trip.startDateMillis)
         val endBound = if (trip.endDateMillis > 0L) {
@@ -681,9 +694,10 @@ private fun BulkAssignTransactionsDialog(
         }
         allTransactions.filter { tx ->
             val inDates = !filterByTripDates || tx.occurredAtMillis in startBound..endBound
+            val catName = CategoryCatalog.resolveFromList(tx.category, categories).displayName.lowercase(Locale.US)
             val matchesQuery = q.isEmpty() ||
                 tx.merchant.lowercase(Locale.US).contains(q) ||
-                tx.categoryEnum.displayName.lowercase(Locale.US).contains(q)
+                catName.contains(q)
             inDates && matchesQuery
         }
     }

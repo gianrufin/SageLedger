@@ -62,14 +62,39 @@ val GaugeLime = Color(0xFF84CC16)
 val GaugeAmber = Color(0xFFEAB308)
 
 // Category Spectrum (Clean editorial tones)
-val CatFoodColor = Color(0xFFF97316)        // Warm Orange
-val CatGroceriesColor = Color(0xFF0EA5E9)   // Crisp Sky
-val CatTransportColor = Color(0xFF22C55E)   // Signal Emerald
-val CatConvenienceColor = Color(0xFF14B8A6) // Clean Teal
-val CatGadgetsColor = Color(0xFF6366F1)     // Slate Indigo
-val CatUtilitiesColor = Color(0xFFEAB308)   // Warm Amber
-val CatShoppingColor = Color(0xFFEC4899)    // Clean Rose
-val CatOtherColor = Color(0xFF64748B)       // Neutral Slate
+val CatFoodColor = Color(0xFFF97316)          // Warm Orange
+val CatGroceriesColor = Color(0xFF0EA5E9)     // Crisp Sky
+val CatTransportColor = Color(0xFF22C55E)     // Signal Emerald
+val CatConvenienceColor = Color(0xFF14B8A6)   // Clean Teal
+val CatEntertainmentColor = Color(0xFF8B5CF6) // Vivid Violet
+val CatPetsColor = Color(0xFF10B981)          // Meadow Mint
+val CatHealthColor = Color(0xFFEF4444)        // Coral Red
+val CatSubscriptionsColor = Color(0xFF3B82F6) // Cobalt Blue
+val CatPersonalCareColor = Color(0xFFF43F5E)  // Blush Rose
+val CatEducationColor = Color(0xFF06B6D4)     // Cyan Slate
+val CatGiftsColor = Color(0xFFD946EF)         // Fuchsia Berry
+val CatGadgetsColor = Color(0xFF6366F1)       // Slate Indigo
+val CatUtilitiesColor = Color(0xFFEAB308)     // Warm Amber
+val CatShoppingColor = Color(0xFFEC4899)      // Clean Rose
+val CatOtherColor = Color(0xFF64748B)         // Neutral Slate
+
+val CustomCategoryColorPaletteHex: List<String> = listOf(
+    "#F97316", // Warm Orange
+    "#0EA5E9", // Crisp Sky
+    "#22C55E", // Signal Emerald
+    "#14B8A6", // Clean Teal
+    "#8B5CF6", // Vivid Violet
+    "#10B981", // Meadow Mint
+    "#EF4444", // Coral Red
+    "#3B82F6", // Cobalt Blue
+    "#F43F5E", // Blush Rose
+    "#06B6D4", // Cyan Slate
+    "#D946EF", // Fuchsia Berry
+    "#6366F1", // Slate Indigo
+    "#EAB308", // Warm Amber
+    "#EC4899", // Clean Rose
+    "#64748B"  // Neutral Slate
+)
 
 data class AccentPaletteSpec(
     val lightPrimary: Color,

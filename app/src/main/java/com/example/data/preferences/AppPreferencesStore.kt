@@ -20,6 +20,8 @@ class AppPreferencesStore(private val context: Context) {
     private val privacyMaskKey = booleanPreferencesKey("privacy_mask_enabled")
     private val dismissedReleaseTagKey = stringPreferencesKey("dismissed_release_tag")
     private val onboardingCompleteKey = booleanPreferencesKey("onboarding_complete")
+    private val overviewSummaryCollapsedKey = booleanPreferencesKey("overview_summary_collapsed")
+    private val quickLogCollapsedKey = booleanPreferencesKey("quick_log_collapsed")
 
     val themeModeFlow: Flow<ThemeModePreference> = context.appDataStore.data.map { prefs ->
         ThemeModePreference.fromRaw(prefs[themeModeKey])
@@ -39,6 +41,14 @@ class AppPreferencesStore(private val context: Context) {
 
     val onboardingCompleteFlow: Flow<Boolean> = context.appDataStore.data.map { prefs ->
         prefs[onboardingCompleteKey] == true
+    }
+
+    val overviewSummaryCollapsedFlow: Flow<Boolean> = context.appDataStore.data.map { prefs ->
+        prefs[overviewSummaryCollapsedKey] == true
+    }
+
+    val quickLogCollapsedFlow: Flow<Boolean> = context.appDataStore.data.map { prefs ->
+        prefs[quickLogCollapsedKey] == true
     }
 
     suspend fun setThemeMode(mode: ThemeModePreference) {
@@ -68,6 +78,18 @@ class AppPreferencesStore(private val context: Context) {
     suspend fun setOnboardingComplete(complete: Boolean) {
         context.appDataStore.edit { prefs ->
             prefs[onboardingCompleteKey] = complete
+        }
+    }
+
+    suspend fun setOverviewSummaryCollapsed(collapsed: Boolean) {
+        context.appDataStore.edit { prefs ->
+            prefs[overviewSummaryCollapsedKey] = collapsed
+        }
+    }
+
+    suspend fun setQuickLogCollapsed(collapsed: Boolean) {
+        context.appDataStore.edit { prefs ->
+            prefs[quickLogCollapsedKey] = collapsed
         }
     }
 }

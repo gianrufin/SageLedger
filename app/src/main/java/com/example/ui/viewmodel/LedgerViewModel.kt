@@ -8,6 +8,9 @@ import com.example.data.categorization.MerchantCategorizer
 import com.example.data.categorization.PurchaseNotificationParser
 import com.example.data.model.AccentThemePalette
 import com.example.data.model.CategoryBudget
+import com.example.data.model.CategoryCatalog
+import com.example.data.model.CategoryDisplayInfo
+import com.example.data.model.CustomCategory
 import com.example.data.model.GitHubReleaseNotice
 import com.example.data.model.MerchantRule
 import com.example.data.model.PaymentSource
@@ -16,7 +19,6 @@ import com.example.data.model.RecurringPreset
 import com.example.data.model.ReportPeriod
 import com.example.data.model.ReportTripFilter
 import com.example.data.model.SavingsProjection
-import com.example.data.model.SpendingCategory
 import com.example.data.model.SpendingTransaction
 import com.example.data.model.ThemeModePreference
 import com.example.data.model.Trip
@@ -46,6 +48,11 @@ sealed interface UiState<out T> {
     data class Error(val message: String) : UiState<Nothing>
 }
 
+data class UndoTransactionEvent(
+    val transaction: SpendingTransaction,
+    val eventId: Long = System.nanoTime()
+)
+
 data class DashboardSnapshot(
     val settings: UserFinanceSettings,
     val transactions: List<SpendingTransaction>,
@@ -58,7 +65,9 @@ data class DashboardSnapshot(
     val unreviewedCount: Int,
     val trips: List<Trip> = emptyList(),
     val tripSummaries: List<TripSummary> = emptyList(),
-    val activeTripSummary: TripSummary? = null
+    val activeTripSummary: TripSummary? = null,
+    val customCategories: List<CustomCategory> = emptyList(),
+    val categories: List<CategoryDisplayInfo> = CategoryCatalog.defaultCategories()
 )
 
 private data class CoreLedgerStreams(
@@ -105,6 +114,9 @@ class LedgerViewModel(
     private val _lastAddedTransactionId = MutableStateFlow<String?>(null)
     val lastAddedTransactionId: StateFlow<String?> = _lastAddedTransactionId.asStateFlow()
 
+    private val _undoTransactionEvent = MutableStateFlow<UndoTransactionEvent?>(null)
+    val undoTransactionEvent: StateFlow<UndoTransactionEvent?> = _undoTransactionEvent.asStateFlow()
+
     private var hasCheckedUpdateForRepo: String? = null
 
     val themeMode: StateFlow<ThemeModePreference> = preferencesStore.themeModeFlow
@@ -128,12 +140,27 @@ class LedgerViewModel(
             initialValue = false
         )
 
+    val overviewSummaryCollapsed: StateFlow<Boolean> = preferencesStore.overviewSummaryCollapsedFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = false
+        )
+
+    val quickLogCollapsed: StateFlow<Boolean> = preferencesStore.quickLogCollapsedFlow
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = false
+        )
+
     private val transactionsFlow = repository.observeTransactions(currentUserId)
     private val budgetsFlow = repository.observeBudgets(currentUserId)
     private val presetsFlow = repository.observeRecurringPresets(currentUserId)
     private val rulesFlow = repository.observeMerchantRules(currentUserId)
     private val settingsFlow = repository.observeSettings(currentUserId)
     private val tripsFlow = repository.observeTrips(currentUserId)
+    private val categoriesFlow = repository.observeCategories(currentUserId)
 
     private val coreStreamsFlow = combine(
         transactionsFlow,
@@ -153,10 +180,12 @@ class LedgerViewModel(
 
     val dashboardState: StateFlow<UiState<DashboardSnapshot>> = combine(
         coreStreamsFlow,
-        tripsFlow
-    ) { core, trips ->
+        tripsFlow,
+        categoriesFlow
+    ) { core, trips, customCategories ->
         val transactions = core.transactions
         val settings = core.settings
+        val categories = CategoryCatalog.merge(customCategories)
         val (monthStart, monthEnd) = LedgerAnalytics.currentMonthBounds()
         // Regular monthly metrics exclude trip-tagged expenses
         val regularMonthTx = transactions.filter {
@@ -175,7 +204,8 @@ class LedgerViewModel(
                 trip = trip,
                 allTransactions = transactions,
                 homeCurrencyCode = settings.currencyCode,
-                isActive = activeId.isNotEmpty() && trip.id == activeId
+                isActive = activeId.isNotEmpty() && trip.id == activeId,
+                categories = categories
             )
         }
         val activeSummary = summaries.firstOrNull { it.isActive }
@@ -192,7 +222,9 @@ class LedgerViewModel(
             unreviewedCount = unreviewed,
             trips = trips,
             tripSummaries = summaries,
-            activeTripSummary = activeSummary
+            activeTripSummary = activeSummary,
+            customCategories = customCategories,
+            categories = categories
         )
     }
         .flowOn(Dispatchers.Default)
@@ -226,13 +258,23 @@ class LedgerViewModel(
         )
     }
 
-    val reportState: StateFlow<UiState<PeriodReportData>> = combine(
+    private val reportBaseStreamsFlow = combine(
         transactionsFlow,
         budgetsFlow,
         tripsFlow,
         settingsFlow,
+        categoriesFlow
+    ) { transactions, budgets, trips, settings, customCategories ->
+        Triple(transactions to budgets, trips to settings, CategoryCatalog.merge(customCategories))
+    }
+
+    val reportState: StateFlow<UiState<PeriodReportData>> = combine(
+        reportBaseStreamsFlow,
         reportFilterParamsFlow
-    ) { transactions, budgets, trips, settings, params ->
+    ) { base, params ->
+        val (txAndBudgets, tripsAndSettings, categories) = base
+        val (transactions, budgets) = txAndBudgets
+        val (trips, settings) = tripsAndSettings
         val safeFilter = when (val f = params.tripFilter) {
             is ReportTripFilter.SpecificTrip -> {
                 if (trips.any { it.id == f.tripId }) f else ReportTripFilter.ExcludeTrips
@@ -247,7 +289,8 @@ class LedgerViewModel(
             customEndMillis = params.customEndMillis,
             trips = trips,
             tripFilter = safeFilter,
-            homeCurrencyCode = settings.currencyCode
+            homeCurrencyCode = settings.currencyCode,
+            categories = categories
         )
     }
         .flowOn(Dispatchers.Default)
@@ -341,12 +384,30 @@ class LedgerViewModel(
         setPrivacyMask(next)
     }
 
+    fun toggleOverviewSummaryCollapsed() {
+        val next = !overviewSummaryCollapsed.value
+        viewModelScope.launch {
+            preferencesStore.setOverviewSummaryCollapsed(next)
+        }
+    }
+
+    fun toggleQuickLogCollapsed() {
+        val next = !quickLogCollapsed.value
+        viewModelScope.launch {
+            preferencesStore.setQuickLogCollapsed(next)
+        }
+    }
+
     fun showTransientMessage(message: String) {
         _statusMessage.value = message
     }
 
     fun dismissStatusMessage() {
         _statusMessage.value = null
+    }
+
+    fun dismissUndoEvent() {
+        _undoTransactionEvent.value = null
     }
 
     fun clearLastAddedTransactionId() {
@@ -393,23 +454,25 @@ class LedgerViewModel(
         merchant: String,
         rawSnippet: String?,
         rules: List<MerchantRule>,
-        onResult: (SpendingCategory) -> Unit
+        categories: List<CategoryDisplayInfo> = CategoryCatalog.defaultCategories(),
+        onResult: (String) -> Unit
     ) {
-        val local = categorizer.categorizeLocal(merchant, rawSnippet, rules)
+        val local = categorizer.categorizeLocal(merchant, rawSnippet, rules, categories)
         if (local != null) {
             onResult(local)
             return
         }
         viewModelScope.launch {
-            val res = categorizer.categorizeWithFallback(merchant, rawSnippet, rules)
-            onResult(res.category)
+            val res = categorizer.categorizeWithFallback(merchant, rawSnippet, rules, categories)
+            onResult(res.categoryId)
         }
     }
 
     fun parseSnippetAndCategorize(
         snippet: String,
         rules: List<MerchantRule>,
-        onParsed: (merchant: String, amountCents: Long, source: PaymentSource, category: SpendingCategory) -> Unit,
+        categories: List<CategoryDisplayInfo> = CategoryCatalog.defaultCategories(),
+        onParsed: (merchant: String, amountCents: Long, source: PaymentSource, categoryId: String) -> Unit,
         onUnrecognized: () -> Unit
     ) {
         val parsed = PurchaseNotificationParser.parseRawText(snippet)
@@ -417,13 +480,13 @@ class LedgerViewModel(
             onUnrecognized()
             return
         }
-        val local = categorizer.categorizeLocal(parsed.merchant, parsed.rawSnippet, rules)
+        val local = categorizer.categorizeLocal(parsed.merchant, parsed.rawSnippet, rules, categories)
         if (local != null) {
             onParsed(parsed.merchant, parsed.amountCents, parsed.paymentSource, local)
         } else {
             viewModelScope.launch {
-                val res = categorizer.categorizeWithFallback(parsed.merchant, parsed.rawSnippet, rules)
-                onParsed(parsed.merchant, parsed.amountCents, parsed.paymentSource, res.category)
+                val res = categorizer.categorizeWithFallback(parsed.merchant, parsed.rawSnippet, rules, categories)
+                onParsed(parsed.merchant, parsed.amountCents, parsed.paymentSource, res.categoryId)
             }
         }
     }
@@ -432,7 +495,7 @@ class LedgerViewModel(
         existingId: String?,
         merchant: String,
         amountCents: Long,
-        category: SpendingCategory,
+        categoryId: String,
         paymentSource: PaymentSource,
         note: String,
         rawSnippet: String?,
@@ -446,7 +509,7 @@ class LedgerViewModel(
                     userId = currentUserId,
                     merchant = merchant,
                     amountCents = amountCents,
-                    category = category,
+                    categoryId = categoryId,
                     paymentSource = paymentSource,
                     note = note,
                     rawSnippet = rawSnippet,
@@ -462,7 +525,7 @@ class LedgerViewModel(
                     transactionId = existingId,
                     merchant = merchant,
                     amountCents = amountCents,
-                    category = category,
+                    categoryId = categoryId,
                     paymentSource = paymentSource,
                     note = note,
                     occurredAtMillis = occurredAtMillis,
@@ -472,7 +535,7 @@ class LedgerViewModel(
             }
 
             if (res.isSuccess && rememberMerchantRule && merchant.isNotBlank()) {
-                repository.upsertMerchantRule(currentUserId, merchant.trim(), category)
+                repository.upsertMerchantRule(currentUserId, merchant.trim(), categoryId)
             }
 
             res.onSuccess {
@@ -493,7 +556,7 @@ class LedgerViewModel(
                 userId = currentUserId,
                 merchant = preset.merchant,
                 amountCents = preset.amountCents,
-                category = preset.categoryEnum,
+                categoryId = preset.category,
                 paymentSource = preset.paymentSourceEnum,
                 note = "Quick-add: ${preset.label}",
                 occurredAtMillis = System.currentTimeMillis(),
@@ -517,7 +580,7 @@ class LedgerViewModel(
                 transactionId = transaction.id,
                 merchant = transaction.merchant,
                 amountCents = transaction.amountCents,
-                category = transaction.categoryEnum,
+                categoryId = transaction.category,
                 paymentSource = transaction.paymentSourceEnum,
                 note = transaction.note,
                 occurredAtMillis = transaction.occurredAtMillis,
@@ -553,6 +616,33 @@ class LedgerViewModel(
                 .onSuccess { _statusMessage.value = "Transaction removed" }
                 .onFailure { err ->
                     _statusMessage.value = err.localizedMessage ?: "Failed to delete transaction."
+                }
+        }
+    }
+
+    fun deleteTransactionWithUndo(transaction: SpendingTransaction) {
+        if (transaction.id.isBlank()) return
+        viewModelScope.launch {
+            repository.deleteTransaction(currentUserId, transaction.id)
+                .onSuccess {
+                    _undoTransactionEvent.value = UndoTransactionEvent(transaction)
+                }
+                .onFailure { err ->
+                    _statusMessage.value = err.localizedMessage ?: "Failed to delete transaction."
+                }
+        }
+    }
+
+    fun undoLastDeletedTransaction() {
+        val event = _undoTransactionEvent.value ?: return
+        _undoTransactionEvent.value = null
+        viewModelScope.launch {
+            repository.restoreTransaction(currentUserId, event.transaction)
+                .onSuccess {
+                    _statusMessage.value = "Restored ${event.transaction.merchant}"
+                }
+                .onFailure { err ->
+                    _statusMessage.value = err.localizedMessage ?: "Could not restore transaction."
                 }
         }
     }
@@ -665,12 +755,60 @@ class LedgerViewModel(
         }
     }
 
-    fun saveCategoryBudget(category: SpendingCategory, monthlyLimitCents: Long) {
+    fun saveCategoryBudget(categoryId: String, displayLabel: String, monthlyLimitCents: Long) {
         viewModelScope.launch {
-            repository.upsertCategoryBudget(currentUserId, category, monthlyLimitCents)
-                .onSuccess { _statusMessage.value = "Saved ${category.shortLabel} budget" }
+            repository.upsertCategoryBudget(currentUserId, categoryId, monthlyLimitCents)
+                .onSuccess { _statusMessage.value = "Saved $displayLabel budget" }
                 .onFailure { err ->
                     _statusMessage.value = err.localizedMessage ?: "Failed to update budget."
+                }
+        }
+    }
+
+    fun saveCategory(
+        existingId: String?,
+        name: String,
+        shortLabel: String,
+        iconKey: String,
+        colorHex: String,
+        monthlyBudgetCents: Long,
+        sortOrder: Int
+    ) {
+        viewModelScope.launch {
+            repository.upsertCustomCategory(
+                userId = currentUserId,
+                existingId = existingId,
+                name = name,
+                shortLabel = shortLabel,
+                iconKey = iconKey,
+                colorHex = colorHex,
+                defaultBudgetCents = monthlyBudgetCents,
+                sortOrder = sortOrder
+            ).onSuccess { savedId ->
+                repository.upsertCategoryBudget(currentUserId, savedId, monthlyBudgetCents)
+                _statusMessage.value = if (existingId == null) {
+                    "Created category $name"
+                } else {
+                    "Updated $name"
+                }
+            }.onFailure { err ->
+                _statusMessage.value = err.localizedMessage ?: "Failed to save category."
+            }
+        }
+    }
+
+    fun deleteOrResetCategory(category: CategoryDisplayInfo) {
+        viewModelScope.launch {
+            repository.deleteCategoryAndReassignToOther(currentUserId, category.id)
+                .onSuccess {
+                    _statusMessage.value = if (category.isBuiltIn) {
+                        "Reset ${category.displayName} to default"
+                    } else {
+                        "Deleted ${category.displayName} · expenses moved to Other"
+                    }
+                }
+                .onFailure { err ->
+                    _statusMessage.value = err.localizedMessage ?: "Failed to remove category."
                 }
         }
     }
@@ -679,7 +817,7 @@ class LedgerViewModel(
         label: String,
         merchant: String,
         amountCents: Long,
-        category: SpendingCategory,
+        categoryId: String,
         paymentSource: PaymentSource
     ) {
         viewModelScope.launch {
@@ -688,7 +826,7 @@ class LedgerViewModel(
                 label = label,
                 merchant = merchant,
                 amountCents = amountCents,
-                category = category,
+                categoryId = categoryId,
                 paymentSource = paymentSource
             ).onSuccess {
                 _statusMessage.value = "Saved quick-add preset"
@@ -707,9 +845,9 @@ class LedgerViewModel(
         }
     }
 
-    fun saveMerchantRule(keyword: String, category: SpendingCategory) {
+    fun saveMerchantRule(keyword: String, categoryId: String) {
         viewModelScope.launch {
-            repository.upsertMerchantRule(currentUserId, keyword, category)
+            repository.upsertMerchantRule(currentUserId, keyword, categoryId)
                 .onSuccess { _statusMessage.value = "Saved merchant rule" }
                 .onFailure { err ->
                     _statusMessage.value = err.localizedMessage ?: "Failed to save rule."

@@ -14,7 +14,6 @@ import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.core.CurrencyFormatter
-import com.example.data.model.SpendingCategory
 
 object SpendingAlertNotifier {
 
@@ -25,6 +24,9 @@ object SpendingAlertNotifier {
 
     const val ACTION_CONFIRM_ALERT = "com.example.notifications.ACTION_CONFIRM_ALERT"
     const val ACTION_DELETE_ALERT = "com.example.notifications.ACTION_DELETE_ALERT"
+    const val ACTION_DISMISS_TEST_ALERT = "com.example.notifications.ACTION_DISMISS_TEST_ALERT"
+
+    private const val TEST_NOTIFICATION_ID = 900_771
 
     fun ensureChannel(context: Context) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -61,12 +63,71 @@ object SpendingAlertNotifier {
         }
     }
 
+    fun showTestPurchaseAlert(context: Context, currencyCode: String): Boolean {
+        if (!hasPostPermission(context)) return false
+        ensureChannel(context)
+
+        val formattedAmount = CurrencyFormatter.formatCents(12_000L, currencyCode)
+        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            context,
+            TEST_NOTIFICATION_ID + 1,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val looksGoodIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_DISMISS_TEST_ALERT
+            putExtra(EXTRA_NOTIFICATION_ID, TEST_NOTIFICATION_ID)
+        }
+        val looksGoodPendingIntent = PendingIntent.getBroadcast(
+            context,
+            TEST_NOTIFICATION_ID + 2,
+            looksGoodIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_stat_ledger)
+            .setContentTitle("Test Alert · Sample Coffee · $formattedAmount")
+            .setContentText("Popup alerts are working! Nothing was added to your ledger.")
+            .setStyle(
+                NotificationCompat.BigTextStyle().bigText(
+                    "Your SageLedger alert channel and action buttons are working properly. Tap \"Looks Good\" to dismiss — nothing was saved to your spending."
+                )
+            )
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setContentIntent(contentPendingIntent)
+            .addAction(0, "Looks Good", looksGoodPendingIntent)
+            .build()
+
+        return try {
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+            ) {
+                NotificationManagerCompat.from(context).notify(TEST_NOTIFICATION_ID, notification)
+                true
+            } else {
+                false
+            }
+        } catch (_: SecurityException) {
+            false
+        }
+    }
+
     fun showPurchaseCapturedAlert(
         context: Context,
         transactionId: String,
         merchant: String,
         amountCents: Long,
-        category: SpendingCategory,
+        categoryLabel: String,
         currencyCode: String
     ) {
         if (!hasPostPermission(context)) return
@@ -130,10 +191,10 @@ object SpendingAlertNotifier {
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_stat_ledger)
             .setContentTitle("Purchase from $merchant · $formattedAmount")
-            .setContentText("Recorded under ${category.displayName}. Confirm, Quick Edit, or Delete below.")
+            .setContentText("Recorded under $categoryLabel. Confirm, Quick Edit, or Delete below.")
             .setStyle(
                 NotificationCompat.BigTextStyle().bigText(
-                    "$formattedAmount recorded under ${category.displayName}. Use Confirm, Quick Edit, or Delete without opening the app — or tap to review in SageLedger."
+                    "$formattedAmount recorded under $categoryLabel. Use Confirm, Quick Edit, or Delete without opening the app — or tap to review in SageLedger."
                 )
             )
             .setPriority(NotificationCompat.PRIORITY_HIGH)

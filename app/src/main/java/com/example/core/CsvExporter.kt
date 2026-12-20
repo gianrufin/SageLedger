@@ -2,6 +2,8 @@ package com.example.core
 
 import android.content.Context
 import android.net.Uri
+import com.example.data.model.CategoryCatalog
+import com.example.data.model.CategoryDisplayInfo
 import com.example.data.model.PeriodReportData
 import com.example.data.model.ReportTripFilter
 import com.example.data.model.SpendingTransaction
@@ -24,32 +26,37 @@ object CsvExporter {
     fun buildReportCsv(
         report: PeriodReportData,
         trips: List<Trip>,
-        homeCurrencyCode: String
+        homeCurrencyCode: String,
+        categories: List<CategoryDisplayInfo> = CategoryCatalog.defaultCategories()
     ): String {
         val tripMap = trips.associateBy { it.id }
         return buildTransactionsCsv(
             transactions = report.filteredTransactions,
             tripMap = tripMap,
-            homeCurrencyCode = homeCurrencyCode
+            homeCurrencyCode = homeCurrencyCode,
+            categories = categories
         )
     }
 
     fun buildTripCsv(
         summary: TripSummary,
-        homeCurrencyCode: String
+        homeCurrencyCode: String,
+        categories: List<CategoryDisplayInfo> = CategoryCatalog.defaultCategories()
     ): String {
         val tripMap = mapOf(summary.trip.id to summary.trip)
         return buildTransactionsCsv(
             transactions = summary.transactions,
             tripMap = tripMap,
-            homeCurrencyCode = homeCurrencyCode
+            homeCurrencyCode = homeCurrencyCode,
+            categories = categories
         )
     }
 
     fun buildTransactionsCsv(
         transactions: List<SpendingTransaction>,
         tripMap: Map<String, Trip>,
-        homeCurrencyCode: String
+        homeCurrencyCode: String,
+        categories: List<CategoryDisplayInfo> = CategoryCatalog.defaultCategories()
     ): String {
         val sb = StringBuilder()
         sb.appendLine(
@@ -64,12 +71,13 @@ object CsvExporter {
             } else {
                 tx.amountCents
             }
+            val categoryLabel = CategoryCatalog.resolveFromList(tx.category, categories).displayName
             val dateObj = Date(tx.occurredAtMillis.coerceAtLeast(0L))
             val row = listOf(
                 dateFmt.format(dateObj),
                 timeFmt.format(dateObj),
                 sanitizeTextCell(tx.merchant),
-                sanitizeTextCell(tx.categoryEnum.displayName),
+                sanitizeTextCell(categoryLabel),
                 sanitizeTextCell(tx.paymentSourceEnum.displayName),
                 formatPlainDecimal(tx.amountCents, txCurrency),
                 txCurrency.uppercase(Locale.US),

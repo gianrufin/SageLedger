@@ -86,6 +86,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.core.CurrencyFormatter
+import com.example.data.model.CategoryCatalog
 import com.example.data.model.GitHubReleaseNotice
 import com.example.data.model.PaymentSource
 import com.example.data.model.RecurringPreset
@@ -94,14 +95,26 @@ import com.example.data.model.SpendingTransaction
 import com.example.data.model.ThemeModePreference
 import com.example.data.model.Trip
 import com.example.data.model.TripSummary
+import com.example.notifications.CaptureBannerIssue
+import com.example.notifications.CaptureDiagnosticStatus
+import com.example.notifications.CaptureHealthEvaluator
+import com.example.notifications.CaptureHealthStore
+import com.example.notifications.DiagnosticEntry
 import com.example.notifications.SpendingAlertNotifier
 import com.example.notifications.TransactionNotificationListenerService
 import com.example.ui.components.AccountProfileSheet
 import com.example.ui.components.AlertsInboxSheet
+import com.example.ui.components.CaptureDiagnosticsSheet
+import com.example.ui.components.CaptureHealthBanner
+import com.example.ui.components.CollapsibleSectionBody
+import com.example.ui.components.CollapsibleSectionHeader
 import com.example.ui.components.CrispCard
+import com.example.ui.components.EntranceStagger
 import com.example.ui.components.HeroBudgetGaugeRing
 import com.example.ui.components.LedgerTransactionRow
+import com.example.ui.components.OemBatteryGuideSheet
 import com.example.ui.components.maskedAmount
+import com.example.ui.components.rememberCaptureHealthSnapshot
 import com.example.ui.components.rememberLedgerHaptics
 import com.example.ui.components.springPressScale
 import com.example.ui.theme.LocalLedgerExtraColors
@@ -144,6 +157,7 @@ fun OverviewScreen(
     onTransactionClick: (SpendingTransaction) -> Unit,
     onConfirmTransaction: (SpendingTransaction) -> Unit = {},
     onConfirmAllAlerts: (List<SpendingTransaction>) -> Unit = {},
+    onDeleteTransaction: (SpendingTransaction) -> Unit = {},
     onManualEntryClick: () -> Unit,
     onDismissUpdate: (permanentlyForTag: Boolean) -> Unit,
     userInitial: String = "S",
@@ -153,6 +167,10 @@ fun OverviewScreen(
     onSetThemeMode: (ThemeModePreference) -> Unit = {},
     privacyMasked: Boolean = false,
     onTogglePrivacyMask: () -> Unit = {},
+    overviewSummaryCollapsed: Boolean = false,
+    onToggleOverviewSummaryCollapsed: () -> Unit = {},
+    quickLogCollapsed: Boolean = false,
+    onToggleQuickLogCollapsed: () -> Unit = {},
     onSignOut: () -> Unit = {},
     onNavigateToReports: () -> Unit = {},
     onNavigateToPlan: () -> Unit = {},
@@ -160,6 +178,7 @@ fun OverviewScreen(
     onOpenTripDetail: (TripSummary) -> Unit = {},
     onPauseActiveTrip: () -> Unit = {},
     onLogActiveTripExpense: (String) -> Unit = {},
+    onShowMessage: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -170,33 +189,53 @@ fun OverviewScreen(
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
 
-    var listenerEnabled by remember {
-        mutableStateOf(TransactionNotificationListenerService.isNotificationAccessEnabled(context))
-    }
-    var postNotifGranted by remember {
-        mutableStateOf(SpendingAlertNotifier.hasPostPermission(context))
-    }
+    val captureHealth = rememberCaptureHealthSnapshot()
+    val healthStore = remember(context) { CaptureHealthStore.getInstance(context) }
 
     var showAccountSheet by remember { mutableStateOf(false) }
     var showAlertsSheet by remember { mutableStateOf(false) }
+    var showDiagnosticsSheet by remember { mutableStateOf(false) }
+    var showBatteryGuideSheet by remember { mutableStateOf(false) }
     var showSearchField by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var activeFilter by remember { mutableStateOf(TransactionFilter.ALL) }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-        onResult = { granted -> postNotifGranted = granted }
-    )
-
-    DisposableEffect(lifecycleOwner) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_RESUME) {
-                listenerEnabled = TransactionNotificationListenerService.isNotificationAccessEnabled(context)
-                postNotifGranted = SpendingAlertNotifier.hasPostPermission(context)
+        onResult = { granted ->
+            if (granted) {
+                onShowMessage("Confirmation popups enabled.")
             }
         }
-        lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    )
+
+    val triggerReconnect: () -> Unit = {
+        TransactionNotificationListenerService.requestRebindIfNeeded(context, force = true)
+        onShowMessage("Reconnecting auto-capture listener...")
+    }
+
+    val triggerScanActive: () -> Unit = {
+        scope.launch {
+            val result = TransactionNotificationListenerService.scanActiveNotificationsNow(context)
+            val msg = when {
+                !result.listenerConnected -> "Listener paused — reconnecting now. Try again in a moment."
+                result.savedCount > 0 -> "Found ${result.savedCount} missed purchase${if (result.savedCount == 1) "" else "s"}!"
+                result.queuedCount > 0 -> "Queued ${result.queuedCount} alert${if (result.queuedCount == 1) "" else "s"} for sync."
+                result.duplicateCount > 0 -> "All active payment alerts are already logged."
+                else -> "No unread payment alerts found in notification shade."
+            }
+            onShowMessage(msg)
+        }
+    }
+
+    val triggerRetryQueue: () -> Unit = {
+        scope.launch {
+            val count = TransactionNotificationListenerService.flushPendingQueue(context)
+            onShowMessage(
+                if (count > 0) "Synced $count queued alert${if (count == 1) "" else "s"}!"
+                else "No queued alerts could be synced right now."
+            )
+        }
     }
 
     if (updateNotice != null) {
@@ -235,21 +274,77 @@ fun OverviewScreen(
         AlertsInboxSheet(
             pendingAlerts = pendingAlerts,
             currencyCode = snapshotData.settings.currencyCode,
-            listenerEnabled = listenerEnabled,
-            postNotifGranted = postNotifGranted,
+            categories = snapshotData.categories,
+            captureHealth = captureHealth,
             onRequestPostNotif = {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                 }
             },
             onOpenListenerSettings = {
-                val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                runCatching { context.startActivity(intent) }
+                CaptureHealthStore.openNotificationListenerSettings(context)
             },
+            onReconnect = triggerReconnect,
+            onScanActive = triggerScanActive,
+            onOpenDiagnostics = { showDiagnosticsSheet = true },
             onConfirmAlert = onConfirmTransaction,
             onConfirmAll = onConfirmAllAlerts,
+            onDeleteAlert = onDeleteTransaction,
             onEditAlert = onTransactionClick,
             onDismiss = { showAlertsSheet = false }
+        )
+    }
+
+    if (showDiagnosticsSheet && snapshotData != null) {
+        CaptureDiagnosticsSheet(
+            snapshot = captureHealth,
+            currencyCode = snapshotData.settings.currencyCode,
+            merchantRules = snapshotData.merchantRules,
+            categories = snapshotData.categories,
+            onReconnect = triggerReconnect,
+            onScanActive = triggerScanActive,
+            onRetryQueue = triggerRetryQueue,
+            onSendTestAlert = {
+                val sent = SpendingAlertNotifier.showTestPurchaseAlert(
+                    context = context,
+                    currencyCode = snapshotData.settings.currencyCode
+                )
+                scope.launch {
+                    healthStore.appendDiagnostic(
+                        DiagnosticEntry(
+                            sourceLabel = "Test Tool",
+                            status = if (sent) CaptureDiagnosticStatus.TEST else CaptureDiagnosticStatus.ERROR,
+                            summary = if (sent) "Sent test alert popup" else "Notification permission blocked",
+                            reason = if (sent) "Check your notification shade" else "Grant alert permission first"
+                        )
+                    )
+                }
+                onShowMessage(
+                    if (sent) "Test alert sent — check your notification shade."
+                    else "Allow confirmation popups first to send a test alert."
+                )
+            },
+            onClearLogs = {
+                scope.launch {
+                    healthStore.clearDiagnostics()
+                    onShowMessage("Capture log cleared.")
+                }
+            },
+            onOpenBatteryGuide = {
+                showDiagnosticsSheet = false
+                showBatteryGuideSheet = true
+            },
+            onOpenListenerSettings = {
+                CaptureHealthStore.openNotificationListenerSettings(context)
+            },
+            onDismiss = { showDiagnosticsSheet = false }
+        )
+    }
+
+    if (showBatteryGuideSheet) {
+        OemBatteryGuideSheet(
+            isBatteryUnrestricted = captureHealth.isBatteryUnrestricted,
+            onDismiss = { showBatteryGuideSheet = false }
         )
     }
 
@@ -290,7 +385,7 @@ fun OverviewScreen(
                 val currency = data.settings.currencyCode
                 val tripMap = remember(data.trips) { data.trips.associateBy { it.id } }
 
-                val filteredTransactions = remember(data.transactions, tripMap, searchQuery, activeFilter) {
+                val filteredTransactions = remember(data.transactions, data.categories, tripMap, searchQuery, activeFilter) {
                     val query = searchQuery.trim().lowercase(Locale.US)
                     data.transactions
                         .filter { tx ->
@@ -301,9 +396,10 @@ fun OverviewScreen(
                                 else -> tx.paymentSourceEnum == activeFilter.source
                             }
                             val tripNameMatch = tx.tripId?.let { tripMap[it]?.name?.lowercase(Locale.US)?.contains(query) } == true
+                            val categoryDisplay = CategoryCatalog.resolveFromList(tx.category, data.categories).displayName
                             val matchesQuery = query.isEmpty() ||
                                 tx.merchant.lowercase(Locale.US).contains(query) ||
-                                tx.categoryEnum.displayName.lowercase(Locale.US).contains(query) ||
+                                categoryDisplay.lowercase(Locale.US).contains(query) ||
                                 tx.note.lowercase(Locale.US).contains(query) ||
                                 tripNameMatch
                             matchesFilter && matchesQuery
@@ -329,7 +425,7 @@ fun OverviewScreen(
                             userInitial = userInitial,
                             userName = userName,
                             unreviewedCount = data.unreviewedCount,
-                            listenerNeedsAttention = !listenerEnabled || !postNotifGranted,
+                            listenerNeedsAttention = CaptureHealthEvaluator.primaryIssue(captureHealth) != CaptureBannerIssue.NONE,
                             searchActive = showSearchField,
                             privacyMasked = isPrivacyMasked,
                             onTogglePrivacy = {
@@ -352,7 +448,7 @@ fun OverviewScreen(
 
                     // 2. Signature Charcoal Hero Card + Ring Gauge (regular monthly spending)
                     item(key = "charcoal_spending_hero") {
-                        AnimatedEntrance {
+                        EntranceStagger(index = 0) {
                             MonthlySpendingHeroCard(
                                 spentCents = data.monthSpentCents,
                                 budgetCents = data.settings.monthlyBudgetCents,
@@ -367,7 +463,7 @@ fun OverviewScreen(
                     val activeTrip = data.activeTripSummary
                     if (activeTrip != null) {
                         item(key = "active_trip_banner") {
-                            AnimatedEntrance {
+                            EntranceStagger(index = 1) {
                                 ActiveTripBannerCard(
                                     summary = activeTrip,
                                     homeCurrencyCode = currency,
@@ -380,18 +476,48 @@ fun OverviewScreen(
                         }
                     }
 
-                    // 3. 2-Column White Metric Summary Cards
+                    // 3. Collapsible 2-Column Metric Summary Cards
                     item(key = "summary_bento_row") {
-                        AnimatedEntrance(delayIdx = 1) {
-                            OverviewSummaryRow(
-                                projection = data.savingsProjection,
-                                budgetCents = data.settings.monthlyBudgetCents,
-                                spentCents = data.monthSpentCents,
-                                currencyCode = currency,
-                                onSafeLimitClick = onNavigateToPlan,
-                                onProjectedSavingsClick = onNavigateToReports,
-                                modifier = Modifier.padding(horizontal = 16.dp)
-                            )
+                        EntranceStagger(index = 2) {
+                            val isOver = data.settings.monthlyBudgetCents - data.monthSpentCents < 0L
+                            val safeSummary = if (isOver || data.savingsProjection.dailyAllowanceCents <= 0L) {
+                                "Limit hit"
+                            } else {
+                                "Safe ${
+                                    maskedAmount(
+                                        isPrivacyMasked,
+                                        CurrencyFormatter.formatCompactCents(
+                                            data.savingsProjection.dailyAllowanceCents,
+                                            currency
+                                        )
+                                    )
+                                }/day"
+                            }
+                            Column(
+                                modifier = Modifier.padding(horizontal = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                CollapsibleSectionHeader(
+                                    title = "At a Glance",
+                                    collapsed = overviewSummaryCollapsed,
+                                    onToggle = {
+                                        haptics.tick()
+                                        onToggleOverviewSummaryCollapsed()
+                                    },
+                                    collapsedSummary = safeSummary,
+                                    modifier = Modifier.testTag("collapse_summary_header")
+                                )
+                                CollapsibleSectionBody(collapsed = overviewSummaryCollapsed) {
+                                    OverviewSummaryRow(
+                                        projection = data.savingsProjection,
+                                        budgetCents = data.settings.monthlyBudgetCents,
+                                        spentCents = data.monthSpentCents,
+                                        currencyCode = currency,
+                                        onSafeLimitClick = onNavigateToPlan,
+                                        onProjectedSavingsClick = onNavigateToReports
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -446,88 +572,97 @@ fun OverviewScreen(
                         }
                     }
 
-                    // 5. Capture Permission Banner (only when access needs setup)
-                    if (!listenerEnabled || !postNotifGranted) {
-                        item(key = "capture_setup_banner") {
+                    // 5. Smart Capture Health Banner (only when attention is needed)
+                    if (CaptureHealthEvaluator.primaryIssue(captureHealth) != CaptureBannerIssue.NONE) {
+                        item(key = "capture_health_banner") {
                             Box(modifier = Modifier.padding(horizontal = 16.dp)) {
-                                CapturePermissionBanner(
-                                    listenerEnabled = listenerEnabled,
-                                    postNotifGranted = postNotifGranted,
+                                CaptureHealthBanner(
+                                    snapshot = captureHealth,
+                                    onOpenListenerSettings = {
+                                        CaptureHealthStore.openNotificationListenerSettings(context)
+                                    },
                                     onRequestPostNotif = {
                                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                                             permissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
                                         }
                                     },
-                                    onOpenListenerSettings = {
-                                        val intent = Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
-                                        runCatching { context.startActivity(intent) }
-                                    }
+                                    onReconnectNow = triggerReconnect,
+                                    onRetryQueue = triggerRetryQueue,
+                                    onOpenBatterySettings = {
+                                        CaptureHealthStore.openBatterySettings(context)
+                                    },
+                                    onOpenBatteryGuide = { showBatteryGuideSheet = true },
+                                    onOpenDiagnostics = { showDiagnosticsSheet = true }
                                 )
                             }
                         }
                     }
 
-                    // 6. Quick Log Shortcuts
+                    // 6. Collapsible Quick Log Shortcuts
                     item(key = "quick_add_recurring") {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 20.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Quick Log",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onBackground
-                                )
-                                Text(
-                                    text = "+ New shortcut",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier
-                                        .clickable(onClick = onAddPresetClicked)
-                                        .padding(vertical = 4.dp)
-                                        .testTag("add_preset_button")
-                                )
-                            }
-
-                            LazyRow(
-                                contentPadding = PaddingValues(horizontal = 16.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                items(data.recurringPresets, key = { it.id }) { preset ->
-                                    CrispCard(
-                                        onClick = {
-                                            haptics.confirm()
-                                            onQuickAddPreset(preset)
-                                        },
-                                        shape = RoundedCornerShape(16.dp),
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            CollapsibleSectionHeader(
+                                title = "Quick Log",
+                                collapsed = quickLogCollapsed,
+                                onToggle = {
+                                    haptics.tick()
+                                    onToggleQuickLogCollapsed()
+                                },
+                                collapsedSummary = "${data.recurringPresets.size} shortcuts",
+                                trailingAction = {
+                                    Text(
+                                        text = "+ New shortcut",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier
-                                            .springPressScale()
-                                            .testTag("quick_add_chip_${preset.id}")
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            .clip(RoundedCornerShape(50))
+                                            .clickable(onClick = onAddPresetClicked)
+                                            .padding(horizontal = 6.dp, vertical = 4.dp)
+                                            .testTag("add_preset_button")
+                                    )
+                                },
+                                modifier = Modifier
+                                    .padding(horizontal = 16.dp)
+                                    .testTag("collapse_quick_log_header")
+                            )
+
+                            CollapsibleSectionBody(collapsed = quickLogCollapsed) {
+                                LazyRow(
+                                    contentPadding = PaddingValues(horizontal = 16.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(data.recurringPresets, key = { it.id }) { preset ->
+                                        CrispCard(
+                                            onClick = {
+                                                haptics.confirm()
+                                                onQuickAddPreset(preset)
+                                            },
+                                            shape = RoundedCornerShape(16.dp),
+                                            modifier = Modifier
+                                                .springPressScale()
+                                                .testTag("quick_add_chip_${preset.id}")
                                         ) {
-                                            Text(
-                                                text = preset.label,
-                                                style = MaterialTheme.typography.labelLarge,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                            Text(
-                                                text = maskedAmount(
-                                                    isPrivacyMasked,
-                                                    CurrencyFormatter.formatCents(preset.amountCents, currency)
-                                                ),
-                                                style = TabularAmountStyle.copy(
-                                                    fontSize = 13.sp,
-                                                    color = MaterialTheme.colorScheme.primary
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = preset.label,
+                                                    style = MaterialTheme.typography.labelLarge,
+                                                    color = MaterialTheme.colorScheme.onSurface
                                                 )
-                                            )
+                                                Text(
+                                                    text = maskedAmount(
+                                                        isPrivacyMasked,
+                                                        CurrencyFormatter.formatCents(preset.amountCents, currency)
+                                                    ),
+                                                    style = TabularAmountStyle.copy(
+                                                        fontSize = 13.sp,
+                                                        color = MaterialTheme.colorScheme.primary
+                                                    )
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -745,6 +880,7 @@ fun OverviewScreen(
                         ) { group ->
                             Column(
                                 modifier = Modifier
+                                    .animateItem()
                                     .fillMaxWidth()
                                     .padding(horizontal = 16.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -781,14 +917,20 @@ fun OverviewScreen(
                                 ) {
                                     group.items.forEachIndexed { idx, tx ->
                                         val txTrip = tx.tripId?.let { tripMap[it] }
+                                        val catInfo = CategoryCatalog.resolveFromList(tx.category, data.categories)
                                         LedgerTransactionRow(
                                             transaction = tx,
                                             currencyCode = txTrip?.currencyCode ?: currency,
+                                            categoryInfo = catInfo,
                                             tripName = txTrip?.name,
                                             onClick = { onTransactionClick(tx) },
                                             onSwipeConfirm = { confirmed ->
                                                 haptics.confirm()
                                                 onConfirmTransaction(confirmed)
+                                            },
+                                            onSwipeDelete = { deleted ->
+                                                haptics.tick()
+                                                onDeleteTransaction(deleted)
                                             },
                                             showBottomDivider = idx < group.items.lastIndex
                                         )
@@ -1254,67 +1396,6 @@ private fun groupTransactionsByDay(
         }
 }
 
-@Composable
-private fun CapturePermissionBanner(
-    listenerEnabled: Boolean,
-    postNotifGranted: Boolean,
-    onRequestPostNotif: () -> Unit,
-    onOpenListenerSettings: () -> Unit
-) {
-    val extraColors = LocalLedgerExtraColors.current
-    CrispCard(
-        shape = RoundedCornerShape(20.dp),
-        containerColor = extraColors.cobaltContainer,
-        borderColor = extraColors.cobaltAccent.copy(alpha = 0.28f),
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Column(
-            modifier = Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.NotificationsNone,
-                    contentDescription = null,
-                    tint = extraColors.cobaltAccent
-                )
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Enable automatic purchase capture",
-                        style = MaterialTheme.typography.titleSmall,
-                        color = extraColors.onCobaltContainer
-                    )
-                    Text(
-                        text = "Allow SageLedger to read Google Wallet, GCash, Maya, card, and SMS alerts.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = extraColors.onCobaltContainer.copy(alpha = 0.85f)
-                    )
-                }
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                if (!postNotifGranted) {
-                    Button(
-                        onClick = onRequestPostNotif,
-                        modifier = Modifier.testTag("grant_post_notif_button")
-                    ) {
-                        Text("Allow alerts")
-                    }
-                }
-                if (!listenerEnabled) {
-                    OutlinedButton(
-                        onClick = onOpenListenerSettings,
-                        modifier = Modifier.testTag("open_listener_settings_button")
-                    ) {
-                        Text("Notification access")
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun GitHubUpdateDialog(
@@ -1372,24 +1453,4 @@ private fun GitHubUpdateDialog(
         },
         modifier = Modifier.testTag("github_update_dialog")
     )
-}
-
-@Composable
-private fun AnimatedEntrance(
-    delayIdx: Int = 0,
-    content: @Composable () -> Unit
-) {
-    var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { visible = true }
-    AnimatedVisibility(
-        visible = visible,
-        enter = fadeIn(
-            animationSpec = spring(stiffness = Spring.StiffnessMediumLow)
-        ) + slideInVertically(
-            initialOffsetY = { (it / 16).coerceAtLeast(10) + delayIdx * 4 },
-            animationSpec = spring(dampingRatio = 0.88f, stiffness = Spring.StiffnessMediumLow)
-        )
-    ) {
-        content()
-    }
 }

@@ -7,6 +7,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContentTransitionScope
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.BorderStroke
@@ -45,15 +46,16 @@ import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Savings
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.FloatingActionButton
-import androidx.compose.material3.FloatingActionButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationRail
 import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -90,6 +92,7 @@ import com.example.core.CsvExporter
 import com.example.core.configureAppCheck
 import com.example.data.categorization.MerchantCategorizer
 import com.example.data.model.AccentThemePalette
+import com.example.data.model.CategoryCatalog
 import com.example.data.model.SpendingTransaction
 import com.example.data.model.ThemeModePreference
 import com.example.data.model.Trip
@@ -97,9 +100,11 @@ import com.example.data.preferences.AppPreferencesStore
 import com.example.data.remote.GitHubUpdateRepository
 import com.example.data.repository.LedgerRepository
 import com.example.notifications.SpendingAlertNotifier
+import com.example.notifications.TransactionNotificationListenerService
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.OnboardingScreen
 import com.example.ui.auth.performSignOut
+import com.example.ui.components.LedgerMotion
 import com.example.ui.components.springPressScale
 import com.example.ui.screens.AddRecurringPresetDialog
 import com.example.ui.screens.CreateEditTripDialog
@@ -177,6 +182,11 @@ class MainActivity : ComponentActivity() {
                 )
             }
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        TransactionNotificationListenerService.requestRebindIfNeeded(applicationContext)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -331,8 +341,11 @@ private fun AuthenticatedLedgerShell(
     val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val accentPalette by viewModel.accentPalette.collectAsStateWithLifecycle()
     val privacyMasked by viewModel.privacyMaskEnabled.collectAsStateWithLifecycle()
+    val overviewSummaryCollapsed by viewModel.overviewSummaryCollapsed.collectAsStateWithLifecycle()
+    val quickLogCollapsed by viewModel.quickLogCollapsed.collectAsStateWithLifecycle()
     val githubUpdateNotice by viewModel.githubUpdateNotice.collectAsStateWithLifecycle()
     val statusMessage by viewModel.statusMessage.collectAsStateWithLifecycle()
+    val undoTransactionEvent by viewModel.undoTransactionEvent.collectAsStateWithLifecycle()
 
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(statusMessage) {
@@ -340,6 +353,19 @@ private fun AuthenticatedLedgerShell(
         if (!msg.isNullOrBlank()) {
             snackbarHostState.showSnackbar(msg)
             viewModel.dismissStatusMessage()
+        }
+    }
+    LaunchedEffect(undoTransactionEvent?.eventId) {
+        val event = undoTransactionEvent ?: return@LaunchedEffect
+        val result = snackbarHostState.showSnackbar(
+            message = "Removed ${event.transaction.merchant}",
+            actionLabel = "Undo",
+            duration = SnackbarDuration.Short
+        )
+        if (result == SnackbarResult.ActionPerformed) {
+            viewModel.undoLastDeletedTransaction()
+        } else {
+            viewModel.dismissUndoEvent()
         }
     }
 
@@ -372,6 +398,7 @@ private fun AuthenticatedLedgerShell(
     val currencyCode = dashboardData?.settings?.currencyCode ?: "PHP"
     val monthlyBudgetCents = dashboardData?.settings?.monthlyBudgetCents ?: 0L
     val merchantRules = dashboardData?.merchantRules.orEmpty()
+    val categories = dashboardData?.categories ?: CategoryCatalog.defaultCategories()
     val trips = dashboardData?.trips.orEmpty()
     val activeTripId = dashboardData?.settings?.activeTripId?.takeIf { it.isNotBlank() }
     val selectedTripSummary = selectedTripDetailId?.let { id ->
@@ -504,11 +531,46 @@ private fun AuthenticatedLedgerShell(
                         .fillMaxSize()
                         .padding(innerPadding)
                 ) {
+                    val tabOrder = remember {
+                        mapOf(
+                            ROUTE_OVERVIEW to 0,
+                            ROUTE_REPORTS to 1,
+                            ROUTE_PLAN to 2,
+                            ROUTE_SETTINGS to 3
+                        )
+                    }
+
                     NavHost(
                         navController = navController,
                         startDestination = ROUTE_OVERVIEW,
-                        enterTransition = { fadeIn() },
-                        exitTransition = { fadeOut() }
+                        enterTransition = {
+                            val fromIdx = tabOrder[initialState.destination.route] ?: 0
+                            val toIdx = tabOrder[targetState.destination.route] ?: 0
+                            val dir = if (toIdx >= fromIdx) {
+                                AnimatedContentTransitionScope.SlideDirection.Start
+                            } else {
+                                AnimatedContentTransitionScope.SlideDirection.End
+                            }
+                            slideIntoContainer(
+                                towards = dir,
+                                animationSpec = LedgerMotion.SpatialSpring,
+                                initialOffset = { it / 6 }
+                            ) + fadeIn(animationSpec = LedgerMotion.StandardSpring)
+                        },
+                        exitTransition = {
+                            val fromIdx = tabOrder[initialState.destination.route] ?: 0
+                            val toIdx = tabOrder[targetState.destination.route] ?: 0
+                            val dir = if (toIdx >= fromIdx) {
+                                AnimatedContentTransitionScope.SlideDirection.Start
+                            } else {
+                                AnimatedContentTransitionScope.SlideDirection.End
+                            }
+                            slideOutOfContainer(
+                                towards = dir,
+                                animationSpec = LedgerMotion.SpatialSpring,
+                                targetOffset = { it / 6 }
+                            ) + fadeOut(animationSpec = LedgerMotion.StandardSpring)
+                        }
                     ) {
                         composable(ROUTE_OVERVIEW) {
                             OverviewScreen(
@@ -523,6 +585,7 @@ private fun AuthenticatedLedgerShell(
                                 },
                                 onConfirmTransaction = { tx -> viewModel.confirmTransaction(tx) },
                                 onConfirmAllAlerts = { pending -> viewModel.confirmAllPendingTransactions(pending) },
+                                onDeleteTransaction = { tx -> viewModel.deleteTransactionWithUndo(tx) },
                                 onManualEntryClick = openNewExpense,
                                 onDismissUpdate = { perm -> viewModel.dismissUpdateNotice(perm) },
                                 userInitial = userInitial,
@@ -532,6 +595,10 @@ private fun AuthenticatedLedgerShell(
                                 onSetThemeMode = { viewModel.setThemeMode(it) },
                                 privacyMasked = privacyMasked,
                                 onTogglePrivacyMask = { viewModel.togglePrivacyMask() },
+                                overviewSummaryCollapsed = overviewSummaryCollapsed,
+                                onToggleOverviewSummaryCollapsed = { viewModel.toggleOverviewSummaryCollapsed() },
+                                quickLogCollapsed = quickLogCollapsed,
+                                onToggleQuickLogCollapsed = { viewModel.toggleQuickLogCollapsed() },
                                 onSignOut = {
                                     performSignOut(
                                         credentialManager = credentialManager,
@@ -547,7 +614,8 @@ private fun AuthenticatedLedgerShell(
                                     editingTransaction = null
                                     manualEntryDefaultTripId = tripId
                                     showManualEntrySheet = true
-                                }
+                                },
+                                onShowMessage = { msg -> viewModel.showTransientMessage(msg) }
                             )
                         }
 
@@ -563,7 +631,12 @@ private fun AuthenticatedLedgerShell(
                                 onSelectPeriod = { viewModel.selectPeriod(it) },
                                 onSelectCustomRange = { s, e -> viewModel.setCustomDateRange(s, e) },
                                 onExportCsv = { report ->
-                                    pendingCsvContent = CsvExporter.buildReportCsv(report, trips, currencyCode)
+                                    pendingCsvContent = CsvExporter.buildReportCsv(
+                                        report = report,
+                                        trips = trips,
+                                        homeCurrencyCode = currencyCode,
+                                        categories = categories
+                                    )
                                     csvExportLauncher.launch(
                                         CsvExporter.suggestReportFileName(report.periodLabel, reportTripFilter)
                                     )
@@ -574,8 +647,22 @@ private fun AuthenticatedLedgerShell(
                         composable(ROUTE_PLAN) {
                             PlanScreen(
                                 state = dashboardState,
-                                onSaveCategoryBudget = { cat, limit ->
-                                    viewModel.saveCategoryBudget(cat, limit)
+                                onSaveCategoryBudget = { catId, label, limit ->
+                                    viewModel.saveCategoryBudget(catId, label, limit)
+                                },
+                                onSaveCategory = { existingId, name, shortLabel, iconKey, colorHex, budgetCents, sortOrder ->
+                                    viewModel.saveCategory(
+                                        existingId = existingId,
+                                        name = name,
+                                        shortLabel = shortLabel,
+                                        iconKey = iconKey,
+                                        colorHex = colorHex,
+                                        monthlyBudgetCents = budgetCents,
+                                        sortOrder = sortOrder
+                                    )
+                                },
+                                onDeleteOrResetCategory = { cat ->
+                                    viewModel.deleteOrResetCategory(cat)
                                 },
                                 onOpenSettings = { navigateToTab(ROUTE_SETTINGS) },
                                 onCreateTrip = {
@@ -599,12 +686,13 @@ private fun AuthenticatedLedgerShell(
                                 onSaveFinanceSettings = { inc, bud, curr, repo ->
                                     viewModel.saveFinanceSettings(inc, bud, curr, repo)
                                 },
-                                onSaveMerchantRule = { kw, cat -> viewModel.saveMerchantRule(kw, cat) },
+                                onSaveMerchantRule = { kw, catId -> viewModel.saveMerchantRule(kw, catId) },
                                 onDeleteMerchantRule = { viewModel.deleteMerchantRule(it) },
                                 onCheckGitHubUpdate = { repo ->
                                     viewModel.checkGitHubUpdates(repo, showNoUpdateToast = true)
                                 },
                                 onRestoreLegacyRecords = { viewModel.restoreLegacyRecords() },
+                                onShowMessage = { msg -> viewModel.showTransientMessage(msg) },
                                 onSignOut = {
                                     performSignOut(
                                         credentialManager = credentialManager,
@@ -635,6 +723,7 @@ private fun AuthenticatedLedgerShell(
             allTransactions = dashboardData.transactions,
             allTrips = trips,
             homeCurrencyCode = currencyCode,
+            categories = categories,
             onSetActive = { active ->
                 viewModel.setActiveTrip(if (active) selectedTripSummary.trip.id else null)
             },
@@ -657,6 +746,7 @@ private fun AuthenticatedLedgerShell(
                 showManualEntrySheet = true
             },
             onConfirmTransaction = { tx -> viewModel.confirmTransaction(tx) },
+            onSwipeDeleteTransaction = { tx -> viewModel.deleteTransactionWithUndo(tx) },
             onBulkAssign = { ids, assignToTrip ->
                 viewModel.bulkAssignTransactionsToTrip(
                     transactionIds = ids,
@@ -664,7 +754,11 @@ private fun AuthenticatedLedgerShell(
                 )
             },
             onExportCsv = { summary ->
-                pendingCsvContent = CsvExporter.buildTripCsv(summary, currencyCode)
+                pendingCsvContent = CsvExporter.buildTripCsv(
+                    summary = summary,
+                    homeCurrencyCode = currencyCode,
+                    categories = categories
+                )
                 csvExportLauncher.launch(CsvExporter.suggestTripFileName(summary.trip.name))
             },
             onDismiss = { selectedTripDetailId = null }
@@ -701,20 +795,21 @@ private fun AuthenticatedLedgerShell(
             editingTransaction = editingTransaction,
             currencyCode = currencyCode,
             merchantRules = merchantRules,
+            categories = categories,
             trips = trips,
             defaultTripId = manualEntryDefaultTripId,
             onSuggestCategory = { merchant, snippet, callback ->
-                viewModel.suggestCategoryForMerchant(merchant, snippet, merchantRules, callback)
+                viewModel.suggestCategoryForMerchant(merchant, snippet, merchantRules, categories, callback)
             },
             onParseSnippet = { snippet, onParsed, onUnrecognized ->
-                viewModel.parseSnippetAndCategorize(snippet, merchantRules, onParsed, onUnrecognized)
+                viewModel.parseSnippetAndCategorize(snippet, merchantRules, categories, onParsed, onUnrecognized)
             },
-            onSave = { existingId, merchant, amountCents, category, source, note, snippet, millis, rememberRule, tripId ->
+            onSave = { existingId, merchant, amountCents, categoryId, source, note, snippet, millis, rememberRule, tripId ->
                 viewModel.saveTransaction(
                     existingId = existingId,
                     merchant = merchant,
                     amountCents = amountCents,
-                    category = category,
+                    categoryId = categoryId,
                     paymentSource = source,
                     note = note,
                     rawSnippet = snippet,
@@ -735,8 +830,9 @@ private fun AuthenticatedLedgerShell(
     if (showAddPresetDialog) {
         AddRecurringPresetDialog(
             currencyCode = currencyCode,
-            onSave = { label, merchant, cents, category, source ->
-                viewModel.addRecurringPreset(label, merchant, cents, category, source)
+            categories = categories,
+            onSave = { label, merchant, cents, categoryId, source ->
+                viewModel.addRecurringPreset(label, merchant, cents, categoryId, source)
             },
             onDismiss = { showAddPresetDialog = false }
         )

@@ -604,9 +604,9 @@ fun CategoryDonutChart(
                         val isSelected = seg.index == activeIdx
                         val extraStroke = if (isSelected && selectedCategoryIndex != null) 4.dp.toPx() else 0f
                         val sliceColor = if (selectedCategoryIndex != null && !isSelected) {
-                            seg.item.category.chartColor.copy(alpha = 0.38f)
+                            seg.item.categoryInfo.color.copy(alpha = 0.38f)
                         } else {
-                            seg.item.category.chartColor
+                            seg.item.categoryInfo.color
                         }
                         drawArc(
                             color = sliceColor,
@@ -636,7 +636,7 @@ fun CategoryDonutChart(
             ) {
                 val showingSelected = selectedCategoryIndex != null && activeItem != null
                 Text(
-                    text = if (showingSelected) activeItem.category.shortLabel else "Total Expenses",
+                    text = if (showingSelected) activeItem.categoryInfo.shortLabel else "Total Expenses",
                     style = MaterialTheme.typography.labelMedium,
                     color = onSurfaceVariant,
                     maxLines = 1,

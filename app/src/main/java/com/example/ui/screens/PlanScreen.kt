@@ -48,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -56,10 +57,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.CurrencyFormatter
-import com.example.data.model.SpendingCategory
+import com.example.data.model.CategoryCatalog
+import com.example.data.model.CategoryDisplayInfo
 import com.example.data.model.TripSummary
 import com.example.ui.components.CircularPercentRing
 import com.example.ui.components.CrispCard
+import com.example.ui.components.EntranceStagger
 import com.example.ui.components.HatchedGoalProgressBar
 import com.example.ui.components.SavingsProjectionChart
 import com.example.ui.components.SplitCurrencyText
@@ -67,6 +70,7 @@ import com.example.ui.components.icon
 import com.example.ui.components.maskedAmount
 import com.example.ui.components.rememberLedgerHaptics
 import com.example.ui.components.springPressScale
+import com.example.ui.theme.BentoEyebrowStyle
 import com.example.ui.theme.LocalLedgerExtraColors
 import com.example.ui.theme.LocalPrivacyMask
 import com.example.ui.theme.MonoCodeStyle
@@ -79,7 +83,17 @@ import kotlin.math.roundToLong
 @Composable
 fun PlanScreen(
     state: UiState<DashboardSnapshot>,
-    onSaveCategoryBudget: (SpendingCategory, Long) -> Unit,
+    onSaveCategoryBudget: (categoryId: String, displayLabel: String, monthlyLimitCents: Long) -> Unit,
+    onSaveCategory: (
+        existingId: String?,
+        name: String,
+        shortLabel: String,
+        iconKey: String,
+        colorHex: String,
+        monthlyBudgetCents: Long,
+        sortOrder: Int
+    ) -> Unit = { _, _, _, _, _, _, _ -> },
+    onDeleteOrResetCategory: (CategoryDisplayInfo) -> Unit = {},
     onOpenSettings: () -> Unit,
     onCreateTrip: () -> Unit = {},
     onSelectTrip: (TripSummary) -> Unit = {},
@@ -90,13 +104,38 @@ fun PlanScreen(
     val isPrivacyMasked = LocalPrivacyMask.current
     val haptics = rememberLedgerHaptics()
     val snapshot = (state as? UiState.Success)?.data
-    var editingBudgetCategory by remember { mutableStateOf<SpendingCategory?>(null) }
+    var editingBudgetCategory by remember { mutableStateOf<CategoryDisplayInfo?>(null) }
+    var showCategoryEditor by remember { mutableStateOf(false) }
+    var editingCategoryDesign by remember { mutableStateOf<CategoryDisplayInfo?>(null) }
+
+    if (showCategoryEditor && snapshot != null) {
+        val editingCat = editingCategoryDesign
+        val existingBudgetCents = editingCat?.let { cat ->
+            snapshot.budgets.firstOrNull {
+                CategoryCatalog.sanitizeCategoryId(it.category) == cat.id
+            }?.monthlyLimitCents
+        }
+        val maxSortOrder = snapshot.categories.maxOfOrNull { it.sortOrder } ?: 14
+        CategoryEditorSheet(
+            existingCategory = editingCat,
+            existingBudgetCents = existingBudgetCents,
+            currencyCode = snapshot.settings.currencyCode,
+            nextSortOrder = maxSortOrder + 1,
+            onSave = onSaveCategory,
+            onDeleteOrReset = onDeleteOrResetCategory,
+            onDismiss = {
+                showCategoryEditor = false
+                editingCategoryDesign = null
+            }
+        )
+    }
 
     if (editingBudgetCategory != null && snapshot != null) {
         val cat = editingBudgetCategory!!
-        val existingLimit = snapshot.budgets.firstOrNull { it.categoryEnum == cat }?.monthlyLimitCents
-            ?: cat.defaultBudgetCents
-        var limitText by remember(cat) {
+        val existingLimit = snapshot.budgets.firstOrNull {
+            CategoryCatalog.sanitizeCategoryId(it.category) == cat.id
+        }?.monthlyLimitCents ?: cat.defaultBudgetCents
+        var limitText by remember(cat.id) {
             mutableStateOf(String.format(java.util.Locale.US, "%.0f", existingLimit / 100.0))
         }
         val currency = snapshot.settings.currencyCode
@@ -118,7 +157,7 @@ fun PlanScreen(
                     onClick = {
                         haptics.confirm()
                         val cents = ((limitText.toDoubleOrNull() ?: 0.0) * 100.0).roundToLong().coerceAtLeast(0L)
-                        onSaveCategoryBudget(cat, cents)
+                        onSaveCategoryBudget(cat.id, cat.shortLabel, cents)
                         editingBudgetCategory = null
                     }
                 ) { Text("Save") }
@@ -157,16 +196,18 @@ fun PlanScreen(
                 val data = state.data
                 val currency = data.settings.currencyCode
                 val proj = data.savingsProjection
-                val budgetMap = remember(data.budgets) { data.budgets.associateBy { it.categoryEnum } }
-                val spentByCat = remember(data.monthTransactions) {
-                    data.monthTransactions.groupBy { it.categoryEnum }.mapValues { (_, list) ->
-                        list.sumOf { it.amountCents }
-                    }
+                val budgetMap = remember(data.budgets) {
+                    data.budgets.associateBy { CategoryCatalog.sanitizeCategoryId(it.category) }
                 }
-                val sortedCategories = remember(budgetMap, spentByCat) {
-                    SpendingCategory.entries.sortedByDescending { cat ->
-                        val limit = (budgetMap[cat]?.monthlyLimitCents ?: cat.defaultBudgetCents).coerceAtLeast(1L)
-                        (spentByCat[cat] ?: 0L).toFloat() / limit.toFloat()
+                val spentByCat = remember(data.monthTransactions, data.categories) {
+                    data.monthTransactions
+                        .groupBy { CategoryCatalog.resolveFromList(it.category, data.categories).id }
+                        .mapValues { (_, list) -> list.sumOf { it.amountCents } }
+                }
+                val sortedCategories = remember(data.categories, budgetMap, spentByCat) {
+                    data.categories.sortedByDescending { cat ->
+                        val limit = (budgetMap[cat.id]?.monthlyLimitCents ?: cat.defaultBudgetCents).coerceAtLeast(1L)
+                        (spentByCat[cat.id] ?: 0L).toFloat() / limit.toFloat()
                     }
                 }
 
@@ -244,11 +285,12 @@ fun PlanScreen(
                         val isOnTrack = proj.projectedMonthEndSpendCents <= proj.monthlyBudgetCents
                         val barColor = if (isOnTrack) extraColors.positiveGreen else extraColors.expenseCoral
 
-                        CrispCard(
-                            shape = RoundedCornerShape(24.dp),
-                            accentGlowColor = barColor,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
+                        EntranceStagger(index = 0) {
+                            CrispCard(
+                                shape = RoundedCornerShape(24.dp),
+                                accentGlowColor = barColor,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
                             Column(
                                 modifier = Modifier.padding(18.dp),
                                 verticalArrangement = Arrangement.spacedBy(14.dp)
@@ -380,6 +422,7 @@ fun PlanScreen(
                                 )
                             }
                         }
+                        }
                     }
 
                     item(key = "trips_section_header") {
@@ -462,7 +505,8 @@ fun PlanScreen(
                                 onToggleActive = {
                                     haptics.tick()
                                     onToggleActiveTrip(if (summary.isActive) null else summary.trip.id)
-                                }
+                                },
+                                modifier = Modifier.animateItem()
                             )
                         }
                     }
@@ -475,88 +519,137 @@ fun PlanScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "CATEGORY BUDGETS",
-                                style = MonoCodeStyle.copy(fontSize = 11.sp, letterSpacing = 0.7.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            Text(
-                                text = "Tap row to edit limit",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
+                            Column {
+                                Text(
+                                    text = "CATEGORY BUDGETS",
+                                    style = MonoCodeStyle.copy(fontSize = 11.sp, letterSpacing = 0.7.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "Tap row for limit · Pencil to customize",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(
+                                onClick = {
+                                    editingCategoryDesign = null
+                                    showCategoryEditor = true
+                                },
+                                modifier = Modifier.testTag("plan_add_category_button")
+                            ) {
+                                Text("+ New category")
+                            }
                         }
                     }
 
                     item(key = "unified_budgets_sheet") {
-                        CrispCard(
-                            shape = RoundedCornerShape(22.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(22.dp))
-                        ) {
-                            sortedCategories.forEachIndexed { idx, cat ->
-                                val limit = budgetMap[cat]?.monthlyLimitCents ?: cat.defaultBudgetCents
-                                val spent = spentByCat[cat] ?: 0L
-                                val pct = if (limit > 0L) ((spent.toDouble() / limit.toDouble()) * 100.0).roundToInt() else 0
-                                val ringColor = if (pct > 100) extraColors.expenseCoral else cat.chartColor
+                        EntranceStagger(index = 1) {
+                            CrispCard(
+                                shape = RoundedCornerShape(22.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(22.dp))
+                            ) {
+                                sortedCategories.forEachIndexed { idx, cat ->
+                                    val limit = budgetMap[cat.id]?.monthlyLimitCents ?: cat.defaultBudgetCents
+                                    val spent = spentByCat[cat.id] ?: 0L
+                                    val pct = if (limit > 0L) ((spent.toDouble() / limit.toDouble()) * 100.0).roundToInt() else 0
+                                    val ringColor = if (pct > 100) extraColors.expenseCoral else cat.color
 
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable { editingBudgetCategory = cat }
-                                        .padding(horizontal = 16.dp, vertical = 12.dp)
-                                        .testTag("plan_budget_${cat.name.lowercase()}"),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                                ) {
-                                    Surface(
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                        border = BorderStroke(0.8.dp, extraColors.hairlineBorder),
-                                        modifier = Modifier.size(40.dp)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { editingBudgetCategory = cat }
+                                            .padding(start = 16.dp, end = 12.dp, top = 12.dp, bottom = 12.dp)
+                                            .testTag("plan_budget_${cat.id.lowercase()}"),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            Icon(
-                                                imageVector = cat.icon(),
-                                                contentDescription = cat.displayName,
-                                                tint = cat.chartColor,
-                                                modifier = Modifier.size(19.dp)
+                                        Surface(
+                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            border = BorderStroke(0.8.dp, extraColors.hairlineBorder),
+                                            modifier = Modifier.size(40.dp)
+                                        ) {
+                                            Box(contentAlignment = Alignment.Center) {
+                                                Icon(
+                                                    imageVector = cat.icon(),
+                                                    contentDescription = cat.displayName,
+                                                    tint = cat.color,
+                                                    modifier = Modifier.size(19.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Column(
+                                            modifier = Modifier.weight(1f),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = cat.displayName,
+                                                    style = MaterialTheme.typography.titleMedium,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (!cat.isBuiltIn || cat.hasOverride) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(50),
+                                                        color = cat.color.copy(alpha = 0.14f)
+                                                    ) {
+                                                        Text(
+                                                            text = if (!cat.isBuiltIn) "Custom" else "Edited",
+                                                            style = BentoEyebrowStyle.copy(fontSize = 9.sp),
+                                                            color = cat.color,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                            Text(
+                                                text = "${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(spent, currency))} of ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(limit, currency))}",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
+
+                                        IconButton(
+                                            onClick = {
+                                                editingCategoryDesign = cat
+                                                showCategoryEditor = true
+                                            },
+                                            modifier = Modifier
+                                                .size(40.dp)
+                                                .testTag("plan_edit_category_${cat.id.lowercase()}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.Edit,
+                                                contentDescription = "Edit ${cat.displayName}",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(17.dp)
+                                            )
+                                        }
+
+                                        CircularPercentRing(
+                                            percentage = pct,
+                                            ringColor = ringColor,
+                                            size = 44.dp
+                                        )
                                     }
 
-                                    Column(
-                                        modifier = Modifier.weight(1f),
-                                        verticalArrangement = Arrangement.spacedBy(2.dp)
-                                    ) {
-                                        Text(
-                                            text = cat.displayName,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(spent, currency))} of ${maskedAmount(isPrivacyMasked, CurrencyFormatter.formatCents(limit, currency))}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    if (idx < sortedCategories.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.75.dp,
+                                            color = extraColors.hairlineBorder,
+                                            modifier = Modifier.padding(start = 68.dp, end = 16.dp)
                                         )
                                     }
-
-                                    CircularPercentRing(
-                                        percentage = pct,
-                                        ringColor = ringColor,
-                                        size = 44.dp
-                                    )
-                                }
-
-                                if (idx < sortedCategories.lastIndex) {
-                                    HorizontalDivider(
-                                        thickness = 0.75.dp,
-                                        color = extraColors.hairlineBorder,
-                                        modifier = Modifier.padding(start = 68.dp, end = 16.dp)
-                                    )
                                 }
                             }
                         }

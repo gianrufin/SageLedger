@@ -4,6 +4,9 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -69,6 +72,8 @@ import com.example.data.model.ReportTripFilter
 import com.example.data.model.Trip
 import com.example.ui.components.CategoryDonutChart
 import com.example.ui.components.CrispCard
+import com.example.ui.components.EntranceStagger
+import com.example.ui.components.LedgerMotion
 import com.example.ui.components.SpendingTrendBarChart
 import com.example.ui.components.SplitCurrencyText
 import com.example.ui.components.icon
@@ -529,6 +534,9 @@ fun ReportsScreen(
                                         } else {
                                             AnimatedContent(
                                                 targetState = chartStyle,
+                                                transitionSpec = {
+                                                    fadeIn(LedgerMotion.StandardSpring) togetherWith fadeOut(LedgerMotion.StandardSpring)
+                                                },
                                                 label = "reportChartMode"
                                             ) { mode ->
                                                 when (mode) {
@@ -594,28 +602,31 @@ fun ReportsScreen(
                                 }
                             } else {
                                 item(key = "unified_categories_sheet") {
-                                    CrispCard(
-                                        shape = RoundedCornerShape(22.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(22.dp))
-                                    ) {
-                                        report.categoryBreakdown.forEachIndexed { idx, item ->
-                                            val nonZeroIdx = nonZeroCategories.indexOfFirst { it.category == item.category }
-                                            val isHighlighted = selectedCategoryIdx != null && nonZeroIdx == selectedCategoryIdx
-                                            CategoryBreakdownRow(
-                                                item = item,
-                                                currencyCode = displayCurrency,
-                                                showBudgetRatio = isMonthlyBaselineScope,
-                                                highlighted = isHighlighted,
-                                                showDivider = idx < report.categoryBreakdown.lastIndex,
-                                                onClick = {
-                                                    if (nonZeroIdx >= 0) {
-                                                        selectedCategoryIdx =
-                                                            if (selectedCategoryIdx == nonZeroIdx) null else nonZeroIdx
+                                    EntranceStagger(index = 0) {
+                                        CrispCard(
+                                            shape = RoundedCornerShape(22.dp),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(RoundedCornerShape(22.dp))
+                                                .animateItem()
+                                        ) {
+                                            report.categoryBreakdown.forEachIndexed { idx, item ->
+                                                val nonZeroIdx = nonZeroCategories.indexOfFirst { it.categoryId == item.categoryId }
+                                                val isHighlighted = selectedCategoryIdx != null && nonZeroIdx == selectedCategoryIdx
+                                                CategoryBreakdownRow(
+                                                    item = item,
+                                                    currencyCode = displayCurrency,
+                                                    showBudgetRatio = isMonthlyBaselineScope,
+                                                    highlighted = isHighlighted,
+                                                    showDivider = idx < report.categoryBreakdown.lastIndex,
+                                                    onClick = {
+                                                        if (nonZeroIdx >= 0) {
+                                                            selectedCategoryIdx =
+                                                                if (selectedCategoryIdx == nonZeroIdx) null else nonZeroIdx
+                                                        }
                                                     }
-                                                }
-                                            )
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -744,14 +755,14 @@ fun ReportsScreen(
                                                     ) {
                                                         Surface(
                                                             shape = RoundedCornerShape(12.dp),
-                                                            color = m.primaryCategory.chartColor.copy(alpha = 0.14f),
+                                                            color = m.primaryCategory.color.copy(alpha = 0.14f),
                                                             modifier = Modifier.size(38.dp)
                                                         ) {
                                                             Box(contentAlignment = Alignment.Center) {
                                                                 Icon(
                                                                     imageVector = m.primaryCategory.icon(),
                                                                     contentDescription = null,
-                                                                    tint = m.primaryCategory.chartColor,
+                                                                    tint = m.primaryCategory.color,
                                                                     modifier = Modifier.size(18.dp)
                                                                 )
                                                             }
@@ -818,7 +829,7 @@ private fun CategoryBreakdownRow(
         modifier = Modifier
             .fillMaxWidth()
             .background(
-                if (highlighted) item.category.chartColor.copy(alpha = 0.08f) else Color.Transparent
+                if (highlighted) item.categoryInfo.color.copy(alpha = 0.08f) else Color.Transparent
             )
             .clickable(onClick = onClick)
     ) {
@@ -839,9 +850,9 @@ private fun CategoryBreakdownRow(
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
-                            imageVector = item.category.icon(),
-                            contentDescription = item.category.displayName,
-                            tint = item.category.chartColor,
+                            imageVector = item.categoryInfo.icon(),
+                            contentDescription = item.categoryInfo.displayName,
+                            tint = item.categoryInfo.color,
                             modifier = Modifier.size(19.dp)
                         )
                     }
@@ -849,7 +860,7 @@ private fun CategoryBreakdownRow(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = item.category.displayName,
+                        text = item.categoryInfo.displayName,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -884,7 +895,7 @@ private fun CategoryBreakdownRow(
 
             LinearProgressIndicator(
                 progress = { animatedRatio },
-                color = if (isOver) extraColors.expenseCoral else item.category.chartColor,
+                color = if (isOver) extraColors.expenseCoral else item.categoryInfo.color,
                 trackColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
                     .fillMaxWidth()

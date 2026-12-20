@@ -419,3 +419,169 @@ test("Owner can manage trips, budgets, recurringPresets, merchantRules, and sett
 
   await assertSucceeds(tripRef.delete());
 });
+
+test("Owner can manage custom categories and use expanded or custom category IDs across collections", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID, { email_verified: true }).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID, { email_verified: true }).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 2000);
+
+  const catRef = aliceDb
+    .collection("users")
+    .doc(ALICE_UID)
+    .collection("categories")
+    .doc("cat_pets_vet");
+
+  // Unauthenticated blocked
+  await assertFails(
+    unauthDb.collection("users").doc(ALICE_UID).collection("categories").get()
+  );
+
+  // Create custom category
+  await assertSucceeds(
+    catRef.set({
+      userId: ALICE_UID,
+      name: "Pet Vet & Grooming",
+      shortLabel: "Vet Care",
+      iconKey: "pets",
+      colorHex: "#A855F7",
+      defaultBudgetCents: 20000,
+      builtInOverride: false,
+      sortOrder: 100,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Update mutable fields
+  await assertSucceeds(
+    catRef.update({
+      name: "Pet Care & Vet",
+      shortLabel: "Pets Plus",
+      iconKey: "pets",
+      colorHex: "#EC4899",
+      defaultBudgetCents: 25000,
+      sortOrder: 101,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+
+  // Reject mutating builtInOverride
+  await assertFails(
+    catRef.update({
+      builtInOverride: true,
+      updatedAt: new Date(Date.now() - 400),
+    })
+  );
+
+  // Reject invalid colorHex
+  await assertFails(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("categories")
+      .doc("cat_bad_color")
+      .set({
+        userId: ALICE_UID,
+        name: "Bad Color",
+        shortLabel: "Bad",
+        iconKey: "star",
+        colorHex: "purple",
+        defaultBudgetCents: 1000,
+        builtInOverride: false,
+        sortOrder: 102,
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  // Reject ghost field
+  await assertFails(
+    catRef.update({
+      isAdmin: true,
+      updatedAt: new Date(Date.now() - 300),
+    })
+  );
+
+  // Cross-user isolation
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("categories").get()
+  );
+  await assertFails(
+    bobDb.collection("users").doc(ALICE_UID).collection("categories").doc("cat_pets_vet").delete()
+  );
+
+  // Custom & expanded built-in category IDs work across transactions, budgets, presets, and rules
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("transactions")
+      .doc("tx_custom_cat")
+      .set({
+        userId: ALICE_UID,
+        merchant: "Happy Paws Clinic",
+        amountCents: 4500,
+        category: "cat_pets_vet",
+        paymentSource: "CREDIT_CARD",
+        note: "Annual vaccines",
+        occurredAtMillis: Date.now() - 1000,
+        needsReview: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("transactions")
+      .doc("tx_entertainment")
+      .set({
+        userId: ALICE_UID,
+        merchant: "IMAX Cinema",
+        amountCents: 1800,
+        category: "ENTERTAINMENT",
+        paymentSource: "E_WALLET",
+        note: "",
+        occurredAtMillis: Date.now() - 900,
+        needsReview: false,
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("budgets")
+      .doc("cat_pets_vet")
+      .set({
+        userId: ALICE_UID,
+        category: "cat_pets_vet",
+        monthlyLimitCents: 25000,
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  await assertSucceeds(
+    aliceDb
+      .collection("users")
+      .doc(ALICE_UID)
+      .collection("merchantRules")
+      .doc("rule_vet")
+      .set({
+        userId: ALICE_UID,
+        merchantKeyword: "happy paws",
+        category: "cat_pets_vet",
+        createdAt: now,
+        updatedAt: now,
+      })
+  );
+
+  await assertSucceeds(catRef.delete());
+});
+

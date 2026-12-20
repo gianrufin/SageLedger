@@ -2,6 +2,8 @@ package com.example.core
 
 import com.example.data.model.CategoryBudget
 import com.example.data.model.CategoryBreakdownItem
+import com.example.data.model.CategoryCatalog
+import com.example.data.model.CategoryDisplayInfo
 import com.example.data.model.MerchantTotalItem
 import com.example.data.model.PaymentSource
 import com.example.data.model.PaymentSourceBreakdown
@@ -247,7 +249,8 @@ object LedgerAnalytics {
         allTransactions: List<SpendingTransaction>,
         homeCurrencyCode: String,
         isActive: Boolean,
-        nowMillis: Long = System.currentTimeMillis()
+        nowMillis: Long = System.currentTimeMillis(),
+        categories: List<CategoryDisplayInfo> = CategoryCatalog.defaultCategories()
     ): TripSummary {
         val tripTx = allTransactions
             .filter { it.tripId == trip.id }
@@ -278,11 +281,11 @@ object LedgerAnalytics {
         val dailyBurn = if (daysElapsed > 0) totalSpent / daysElapsed else totalSpent
 
         val categoryBreakdown = tripTx
-            .groupBy { it.categoryEnum }
-            .map { (cat, list) ->
+            .groupBy { CategoryCatalog.resolveFromList(it.category, categories) }
+            .map { (catInfo, list) ->
                 val spent = list.sumOf { it.amountCents }
                 CategoryBreakdownItem(
-                    category = cat,
+                    categoryInfo = catInfo,
                     spentCents = spent,
                     budgetCents = 0L,
                     shareFraction = if (totalSpent > 0L) spent.toFloat() / totalSpent.toFloat() else 0f,
@@ -326,7 +329,8 @@ object LedgerAnalytics {
         nowMillis: Long = System.currentTimeMillis(),
         trips: List<Trip> = emptyList(),
         tripFilter: ReportTripFilter = ReportTripFilter.ExcludeTrips,
-        homeCurrencyCode: String = "PHP"
+        homeCurrencyCode: String = "PHP",
+        categories: List<CategoryDisplayInfo> = CategoryCatalog.defaultCategories()
     ): PeriodReportData {
         val (startMillis, endMillis) = computePeriodBounds(period, customStartMillis, customEndMillis, nowMillis)
         val tripMap = trips.associateBy { it.id }
@@ -372,17 +376,17 @@ object LedgerAnalytics {
 
         val trendBuckets = buildTrendBuckets(normalizedTransactions, period, startMillis, endMillis)
 
-        val budgetMap = budgets.associateBy { it.categoryEnum }
-        val byCategory = normalizedTransactions.groupBy { it.categoryEnum }
+        val budgetMap = budgets.associateBy { CategoryCatalog.resolveFromList(it.category, categories).id }
+        val byCategoryId = normalizedTransactions.groupBy { CategoryCatalog.resolveFromList(it.category, categories).id }
         val showAllCategoriesInMonth = period == ReportPeriod.MONTH && tripFilter is ReportTripFilter.ExcludeTrips
-        val categoryBreakdown = SpendingCategory.entries
-            .map { cat ->
-                val list = byCategory[cat].orEmpty()
+        val categoryBreakdown = categories
+            .map { catInfo ->
+                val list = byCategoryId[catInfo.id].orEmpty()
                 val spent = list.sumOf { it.amountCents }
-                val limit = budgetMap[cat]?.monthlyLimitCents ?: cat.defaultBudgetCents
+                val limit = budgetMap[catInfo.id]?.monthlyLimitCents ?: catInfo.defaultBudgetCents
                 val share = if (totalSpent > 0L) spent.toFloat() / totalSpent.toFloat() else 0f
                 CategoryBreakdownItem(
-                    category = cat,
+                    categoryInfo = catInfo,
                     spentCents = spent,
                     budgetCents = limit,
                     shareFraction = share,
@@ -395,13 +399,14 @@ object LedgerAnalytics {
         val topMerchants = normalizedTransactions
             .groupBy { it.merchant.trim() }
             .map { (merchant, list) ->
-                val dominantCat = list.groupBy { it.categoryEnum }
-                    .maxByOrNull { it.value.size }?.key ?: SpendingCategory.OTHER
+                val dominantCatId = list.groupBy { CategoryCatalog.resolveFromList(it.category, categories).id }
+                    .maxByOrNull { it.value.size }?.key ?: SpendingCategory.OTHER.name
+                val dominantInfo = CategoryCatalog.resolveFromList(dominantCatId, categories)
                 MerchantTotalItem(
                     merchant = merchant.ifBlank { "Unknown Store" },
                     totalCents = list.sumOf { it.amountCents },
                     count = list.size,
-                    primaryCategory = dominantCat
+                    primaryCategory = dominantInfo
                 )
             }
             .sortedByDescending { it.totalCents }

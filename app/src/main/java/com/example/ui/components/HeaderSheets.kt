@@ -44,8 +44,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.core.CurrencyFormatter
+import com.example.data.model.CategoryCatalog
+import com.example.data.model.CategoryDisplayInfo
 import com.example.data.model.SpendingTransaction
 import com.example.data.model.ThemeModePreference
+import com.example.notifications.CaptureBannerIssue
+import com.example.notifications.CaptureHealthEvaluator
+import com.example.notifications.CaptureHealthSnapshot
 import com.example.ui.theme.BentoEyebrowStyle
 import com.example.ui.theme.LocalLedgerExtraColors
 import com.example.ui.theme.LocalPrivacyMask
@@ -297,18 +302,23 @@ fun AccountProfileSheet(
 fun AlertsInboxSheet(
     pendingAlerts: List<SpendingTransaction>,
     currencyCode: String,
-    listenerEnabled: Boolean,
-    postNotifGranted: Boolean,
+    categories: List<CategoryDisplayInfo> = CategoryCatalog.defaultCategories(),
+    captureHealth: CaptureHealthSnapshot,
     onRequestPostNotif: () -> Unit,
     onOpenListenerSettings: () -> Unit,
+    onReconnect: () -> Unit = {},
+    onScanActive: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {},
     onConfirmAlert: (SpendingTransaction) -> Unit,
     onConfirmAll: (List<SpendingTransaction>) -> Unit = {},
+    onDeleteAlert: ((SpendingTransaction) -> Unit)? = null,
     onEditAlert: (SpendingTransaction) -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val extraColors = LocalLedgerExtraColors.current
     val haptics = rememberLedgerHaptics()
+    val primaryIssue = CaptureHealthEvaluator.primaryIssue(captureHealth)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -328,7 +338,7 @@ fun AlertsInboxSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Alerts Inbox",
                         style = MaterialTheme.typography.headlineSmall,
@@ -344,28 +354,16 @@ fun AlertsInboxSheet(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(50),
-                    color = if (listenerEnabled && postNotifGranted) {
-                        extraColors.positiveGreenContainer
-                    } else {
-                        extraColors.expenseCoralContainer
+                CaptureHealthStatusPill(
+                    snapshot = captureHealth,
+                    onClick = {
+                        onDismiss()
+                        onOpenDiagnostics()
                     }
-                ) {
-                    Text(
-                        text = if (listenerEnabled && postNotifGranted) "Live" else "Setup needed",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (listenerEnabled && postNotifGranted) {
-                            extraColors.onPositiveGreenContainer
-                        } else {
-                            extraColors.onExpenseCoralContainer
-                        },
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                    )
-                }
+                )
             }
 
-            // Capture Permission Health Bento Card
+            // Streamlined Capture Health & Catch-Up Card
             CrispCard(
                 shape = RoundedCornerShape(20.dp),
                 containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -380,35 +378,100 @@ fun AlertsInboxSheet(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Icon(
-                            imageVector = if (listenerEnabled) Icons.Rounded.NotificationsActive else Icons.Rounded.NotificationsOff,
+                            imageVector = if (captureHealth.isAccessEnabled) {
+                                Icons.Rounded.NotificationsActive
+                            } else {
+                                Icons.Rounded.NotificationsOff
+                            },
                             contentDescription = null,
-                            tint = if (listenerEnabled) extraColors.positiveGreen else extraColors.expenseCoral,
+                            tint = when (primaryIssue) {
+                                CaptureBannerIssue.NONE -> extraColors.positiveGreen
+                                CaptureBannerIssue.LISTENER_DISCONNECTED,
+                                CaptureBannerIssue.BATTERY_RESTRICTED -> Color(0xFFD97706)
+                                CaptureBannerIssue.PENDING_QUEUE -> extraColors.cobaltAccent
+                                else -> extraColors.expenseCoral
+                            },
                             modifier = Modifier.size(20.dp)
                         )
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "Wallet, E-Wallet & SMS Listener",
+                                text = "Wallet, Bank & SMS Auto-Capture",
                                 style = MaterialTheme.typography.titleSmall,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = if (listenerEnabled) "Listening for payment alerts automatically" else "Permission off — enable to capture purchases",
+                                text = when (primaryIssue) {
+                                    CaptureBannerIssue.NONE -> "Listening for GCash, Maya, bank & card alerts"
+                                    CaptureBannerIssue.ACCESS_OFF -> "Permission off — enable to capture purchases"
+                                    CaptureBannerIssue.POST_NOTIF_OFF -> "Allow confirmation popups for quick actions"
+                                    CaptureBannerIssue.LISTENER_DISCONNECTED -> "Listener paused by phone — tap Reconnect"
+                                    CaptureBannerIssue.PENDING_QUEUE -> "${captureHealth.pendingQueueCount} alert(s) queued to sync"
+                                    CaptureBannerIssue.BATTERY_RESTRICTED -> "Battery optimization may pause idle capture"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
-                        TextButton(onClick = onOpenListenerSettings) {
-                            Text(if (listenerEnabled) "Manage" else "Enable")
-                        }
                     }
 
-                    if (!postNotifGranted) {
-                        Button(
-                            onClick = onRequestPostNotif,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (!captureHealth.isAccessEnabled) {
+                            Button(
+                                onClick = onOpenListenerSettings,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Enable Access")
+                            }
+                        } else if (!captureHealth.postNotifGranted) {
+                            Button(
+                                onClick = onRequestPostNotif,
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text("Allow Popups")
+                            }
+                        } else if (!captureHealth.isBound) {
+                            Button(
+                                onClick = {
+                                    haptics.confirm()
+                                    onReconnect()
+                                },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("alerts_reconnect_button")
+                            ) {
+                                Text("Reconnect")
+                            }
+                        } else {
+                            OutlinedButton(
+                                onClick = {
+                                    haptics.tick()
+                                    onScanActive()
+                                },
+                                shape = RoundedCornerShape(50),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("alerts_scan_active_button")
+                            ) {
+                                Text("Scan Active Alerts")
+                            }
+                        }
+
+                        OutlinedButton(
+                            onClick = {
+                                onDismiss()
+                                onOpenDiagnostics()
+                            },
                             shape = RoundedCornerShape(50),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.testTag("alerts_open_diagnostics_button")
                         ) {
-                            Text("Allow confirmation popups")
+                            Text("Diagnostics")
                         }
                     }
                 }
@@ -488,10 +551,15 @@ fun AlertsInboxSheet(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(pendingAlerts, key = { "inbox_${it.id}" }) { tx ->
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        val catInfo = CategoryCatalog.resolveFromList(tx.category, categories)
+                        Column(
+                            modifier = Modifier.animateItem(),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             SwipeableTransactionRowCard(
                                 transaction = tx,
                                 currencyCode = currencyCode,
+                                categoryInfo = catInfo,
                                 dismissOutOnConfirm = true,
                                 onClick = {
                                     onDismiss()
@@ -500,6 +568,12 @@ fun AlertsInboxSheet(
                                 onSwipeConfirm = { confirmed ->
                                     haptics.confirm()
                                     onConfirmAlert(confirmed)
+                                },
+                                onSwipeDelete = onDeleteAlert?.let { cb ->
+                                    { deleted ->
+                                        haptics.tick()
+                                        cb(deleted)
+                                    }
                                 }
                             )
                             Row(
