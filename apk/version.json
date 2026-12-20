@@ -1,6 +1,6 @@
 {
-  "versionName": "1.0.43",
-  "versionCode": 50,
+  "versionName": "1.0.44",
+  "versionCode": 51,
   "apkFile": "SageLedger-latest.apk",
-  "notes": "Automated GitHub build v1.0.43 (commit 5f7412e)."
+  "notes": "Automated GitHub build v1.0.44 (commit 846207e)."
 }
